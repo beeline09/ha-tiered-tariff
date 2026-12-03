@@ -1,82 +1,95 @@
-# Гибкий тариф — расширение для Home Assistant
+# Tiered tariff for Home Assistant
 
-Считает стоимость счётчика энергии по **любому числу диапазонов объёма** (прогрессивный тариф), **временных зон** (день и ночь, часы пик, будни и выходные) или по тому и другому вместе. Подставляет текущую цену в панель «Энергия», так что стоимость в панели становится точной.
+[Русская версия](README.ru.md)
 
-- Домен интеграции: `tiered_tariff`, в списке интеграций — «Гибкий тариф».
-- Проверено на Home Assistant 2026.11.3 (сквозной тест на настоящем экземпляре в одноразовом контейнере).
+Price any energy meter by **volume ranges** (progressive or tiered tariffs), by **time zones** (day and night, peak hours, weekdays and weekends), or by both — and feed the current price to the Energy dashboard, so the cost shown there becomes exact.
 
-## Что делает
+- Integration domain: `tiered_tariff`, listed as "Tiered tariff".
+- Home Assistant 2026.11 and newer (tested on 2026.11.3). Configured in the UI only; there is nothing to add to `configuration.yaml`.
 
-1. Вы выбираете датчик энергии (счётчик) и задаёте тариф в форме. Счётчик запоминается по внутреннему идентификатору, поэтому переименование его сущности ничего не ломает: тариф сам перейдёт на новое имя и поправит панель «Энергия».
-2. До 6 диапазонов объёма: «до столько-то единиц — такая цена»; у последнего диапазона границы нет. До 4 временных зон, каждая со своей ценой для каждого диапазона объёма и, если нужно, со своими днями недели.
-3. Расчётный период — календарный месяц или месяц с другого числа (с 1-го по 28-е).
-4. Расширение создаёт сенсоры расхода и стоимости за период, текущей и средней цены, прогноза на конец периода.
-5. Текущая цена подставляется в панель «Энергия» как цена счётчика — стоимость в панели считается по диапазонам и зонам, а не по одной фиксированной цене.
-6. Состояние переживает перезапуск Home Assistant. Расход с начала периода при первом запуске берётся из статистики счётчика (и его можно поправить в форме).
+<p align="center"><img src="brand/icon.png" width="128" alt="Tiered tariff"></p>
 
-## Сенсоры
+## What it does
 
-| Сенсор | Что показывает |
+1. You pick an energy sensor (a meter) and describe the tariff in a form. The meter is remembered by its internal id, so renaming its entity breaks nothing: the tariff follows the new name and updates the Energy dashboard.
+2. Up to 6 volume ranges ("up to this many units the price is…"; the last range has no upper bound) and up to 4 time zones, each with its own price for every volume range and, optionally, its own weekdays.
+3. The billing period is a calendar month or a month starting on another day (1st to 28th).
+4. The integration creates sensors for the consumption and cost of the period, the current and average price, and forecasts for the end of the period.
+5. The current price is selected as the price of the meter in the Energy dashboard, so the dashboard prices every portion of energy by ranges and zones instead of one fixed price.
+6. The state survives a Home Assistant restart. On first start the consumption since the beginning of the period is taken from the statistics of the meter (and can be corrected in the form).
+
+## Installation
+
+Through the Marketplace (built into Home Assistant since 2026.11):
+
+1. Open **Settings → Marketplace** and accept the notice about community projects (first time only).
+2. Open the menu (⋮, top right) → **Add from link**, enter `https://github.com/beeline09/ha-tiered-tariff`, category *Integration*.
+3. Open "Tiered tariff" and select **Install** (the Marketplace asks for a GitHub sign-in the first time; it only reads public information).
+4. Restart Home Assistant.
+
+Manually: copy `custom_components/tiered_tariff` into `config/custom_components/` and restart Home Assistant.
+
+## Setup
+
+**Settings → Devices & services → Add integration**, search for "Tiered tariff", then:
+
+- pick the energy sensor and a name (for example "Electricity");
+- volume ranges: the upper bound and the price of each one, leave the bound of the last one empty; choose the day the billing period starts;
+- enable time zones if the price depends on time and fill them in. A zone is active from its start time (inclusive) to its end time (exclusive); time not covered by any zone is priced with the base prices;
+- check the consumption since the start of the current period (taken from the statistics) and keep "Use the price in the Energy dashboard" on.
+
+A progressive tariff "up to 1100 kWh — 8.31; up to 1700 — 11.7; above — 17.84" is three ranges: `1100 / 8.31`, `1700 / 11.7`, `— / 17.84`.
+
+The settings of a tariff are changed through **Configure** on the integration page. When the integration is removed, it releases the price in the Energy dashboard.
+
+## Sensors
+
+| Sensor | Meaning |
 |---|---|
-| Расход за период | Расход с начала расчётного периода |
-| Стоимость за период | Стоимость этого расхода по диапазонам и зонам |
-| Текущая цена | Цена следующего киловатт-часа: диапазон и зона, которые действуют сейчас. Именно её использует панель «Энергия» |
-| Средняя цена за период | Стоимость за период, делённая на расход |
-| Осталось в текущем диапазоне | Сколько единиц осталось до следующего диапазона (0 в последнем) |
-| Прогноз расхода за период | Расход к концу периода, если темп сохранится |
-| Прогноз стоимости за период | Стоимость к концу периода |
-| Текущая зона | Только при наличии зон: какая зона действует («Базовая цена», если ни одна) |
-| Следующая смена зоны | Только при наличии зон |
-| Расход: ⟨зона⟩, Стоимость: ⟨зона⟩ | Только при наличии зон: отдельно по каждой зоне |
+| Consumption this period | Consumption since the start of the billing period |
+| Cost this period | What that consumption costs by ranges and zones |
+| Current price | Price of the next unit: the range and zone in effect now. The Energy dashboard uses it |
+| Average price this period | Cost of the period divided by its consumption |
+| Left in current range | Units left before the next range (0 in the last one) |
+| Forecast consumption this period | Consumption by the end of the period at the current pace |
+| Forecast cost this period | Cost by the end of the period |
+| Current zone | With zones only: the zone in effect ("Base price" when none) |
+| Next zone change | With zones only |
+| Consumption: ⟨zone⟩, Cost: ⟨zone⟩ | With zones only: per zone |
 
-Сервис `tiered_tariff.set_period_usage` — задать расход с начала периода (например, после замены счётчика или по квитанции). Цель — сенсор «Расход за период», поле `usage`; стоимость пересчитывается.
+Service `tiered_tariff.set_period_usage` sets the consumption since the start of the period (after a meter replacement or from a bill). Target the entities of the tariff, field `usage`; the cost is recalculated.
 
-## Установка
+## How it is calculated
 
-1. Скопировать папку `custom_components/tiered_tariff` в `/config/custom_components/` домашнего помощника.
-2. Перезапустить Home Assistant.
-3. «Настройки → Устройства и службы → Добавить интеграцию», найти «Гибкий тариф».
-4. Пройти форму:
-   - датчик энергии и название (например, «Электроэнергия»);
-   - диапазоны: верхняя граница и цена каждого, у последнего границу оставить пустой; день начала периода;
-   - включить зоны, если цена зависит от времени, и заполнить их; каждая зона действует от времени начала (включительно) до времени конца (не включая); время вне зон считается по базовым ценам;
-   - расход с начала текущего периода (подставлен из статистики) и галочка «Использовать цену в панели "Энергия"».
+- Every meter reading adds a portion of energy. A portion is split by time between the readings when the zone changes in between. A portion that crosses a volume boundary is split between the ranges exactly.
+- When a reading goes down (the meter was replaced or wrapped), the new value counts as the consumption since the reset.
+- When Home Assistant was not running at a period boundary, the energy of the pause is split between the periods in proportion to time.
+- Volume ranges are counted either over the whole meter (one counter decides the range for all zones) or separately in every zone — chosen in the form.
 
-Прогрессивный тариф «до 1100 кВт·ч — 8,31 ₽; до 1700 — 11,7 ₽; свыше — 17,84 ₽» задаётся тремя диапазонами: `1100 / 8,31`, `1700 / 11,7`, `— / 17,84`.
+## Notes
 
-Настройки тарифа меняются через «Настройить» у интеграции. При удалении интеграция освобождает цену в панели «Энергия».
+- This is a custom integration: Home Assistant writes its standard warning "has not been tested by Home Assistant" to the log.
+- The cost of earlier months in the Energy dashboard keeps the price that was set before; the tariff applies from the moment it is linked.
+- After major Home Assistant updates run the end-to-end test described below: the internals of the core change from version to version.
 
-## Как считается
+## Development and tests
 
-- Каждое показание счётчика даёт порцию энергии. Порция делится по времени между показаниями, если на этом интервале меняется зона. Порция, пересекающая границу диапазона объёма, делится между диапазонами точно.
-- Если показание уменьшилось (счётчик заменили или он обнулился), новое значение считается расходом с момента сброса.
-- Если Home Assistant не работал на границе периода, энергия за время простоя делится между периодами пропорционально времени.
-- Диапазоны объёма считаются либо по всему счётчику (один счётчик задаёт диапазон для всех зон), либо отдельно в каждой зоне — выбирается в форме.
-
-## Ограничения и примечания
-
-- Это пользовательская интеграция: Home Assistant пишет в журнал стандартное предупреждение «has not been tested by Home Assistant».
-- Стоимость за прошлые месяцы в панели «Энергия» остаётся по той цене, что стояла раньше; по тарифу считается с момента подключения.
-- После крупных обновлений Home Assistant прогоняйте сквозной тест (ниже): интерфейсы ядра меняются от версии к версии.
-
-## Разработка и тесты
-
-Ядро расчёта (`calculator.py`, `engine.py`) не зависит от Home Assistant и покрыто юнит-тестами:
+The calculation core (`calculator.py`, `engine.py`) does not depend on Home Assistant and is covered by unit tests:
 
     python3 -B -m unittest discover -s tests
 
-Сквозной тест гоняет настоящие формы настройки, сенсоры, сервис и панель «Энергия» на одноразовом экземпляре Home Assistant в контейнере. Счётчики в нём — вспомогательные `input_number`, их показания тест задаёт сам, поэтому ничего ждать не нужно. Файлы: `tests/e2e/e2e.py` (сам тест, две фазы), `tests/e2e/run_e2e.sh`, `tests/e2e/configuration.yaml` (конфиг тестового экземпляра).
+The end-to-end test drives the real config flow, sensors, service and Energy dashboard on a throwaway Home Assistant instance in a container. The meters there are `input_number` helpers whose readings the test sets itself, so nothing has to be waited for. Files: `tests/e2e/e2e.py` (the test, two phases), `tests/e2e/run_e2e.sh`, `tests/e2e/configuration.yaml` (configuration of the test instance).
 
-На хосте Home Assistant (тест живёт в `/tmp` на tmpfs и не касается рабочего экземпляра):
+On the Home Assistant host (the test lives in `/tmp` on tmpfs and does not touch the production instance):
 
 ```sh
 mkdir -p /tmp/ha-test/config
 docker run -d --name ha-tariff-test -v /tmp/ha-test/config:/config -p 127.0.0.1:8124:8123 \
   --entrypoint python3 ghcr.io/home-assistant/odroid-n2-homeassistant:2026.11.3 -m homeassistant -c /config
-# configuration.yaml и custom_components/ — в /tmp/ha-test/config/, e2e.py и run_e2e.sh — в /tmp/ha-test/
-sh /tmp/ha-test/run_e2e.sh      # проверка импортов, фаза 1, перезапуск контейнера, фаза 2
-# уборка
+# configuration.yaml and custom_components/ go to /tmp/ha-test/config/, e2e.py and run_e2e.sh to /tmp/ha-test/
+sh /tmp/ha-test/run_e2e.sh      # import check, phase 1, container restart, phase 2
+# clean up
 docker rm -f ha-tariff-test; rm -rf /tmp/ha-test
 ```
 
-Чтобы повторить прогон с чистого листа, остановите контейнер и удалите в `/tmp/ha-test/config` каталог `.storage`, базы `home-assistant_v2.db*`, журналы `home-assistant.log*` и файлы `e2e_state.json`, `e2e_token.json`.
+To start over from scratch, stop the container and delete in `/tmp/ha-test/config` the `.storage` directory, the `home-assistant_v2.db*` files, the `home-assistant.log*` files and `e2e_state.json`, `e2e_token.json`.

@@ -299,7 +299,8 @@ async def phase1():
             {"zone_1_name": "A", "zone_1_start": "00:00:00", "zone_1_end": hhmm, "zone_1_price_1": 3.0,
              "zone_2_name": "B", "zone_2_start": hhmm, "zone_2_end": "00:00:00", "zone_2_price_1": 7.0,
              "usage_scope": "total"},
-            {"initial_usage": 0.0, "link_energy_panel": False},
+            # no initial_usage: the field left empty means "take it from the statistics"
+            {"link_energy_panel": False},
         ])
         check(seen[1:] == ["tiers", "zones", "zone_detail", "finish", "create_entry"], f"steps {seen}")
         entry_b = result["result"]["entry_id"]

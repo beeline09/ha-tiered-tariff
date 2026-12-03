@@ -16,7 +16,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.util import dt as dt_util
 
-from .calculator import CURRENCY_SYMBOLS, TierError, period_bounds
+from .calculator import CURRENCY_SYMBOLS, period_bounds
 from .const import (
     CONF_ENERGY_UNIT,
     CONF_INITIAL_USAGE,
@@ -34,7 +34,6 @@ from .const import (
     MAX_TIERS,
     USAGE_SCOPE_TOTAL,
 )
-from .engine import TariffEngine, ZoneError
 from .forms import (
     number,
     parse_tiers_form,
@@ -230,7 +229,8 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
     async def async_step_finish(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Start values: consumption since the period start and the Energy dashboard link."""
         if user_input is not None:
-            self._data[CONF_INITIAL_USAGE] = number(user_input.get(CONF_INITIAL_USAGE)) or 0.0
+            # An empty field means "take it from the statistics" (the coordinator does that)
+            self._data[CONF_INITIAL_USAGE] = number(user_input.get(CONF_INITIAL_USAGE))
             self._data[CONF_LINK_ENERGY_PANEL] = bool(user_input.get(CONF_LINK_ENERGY_PANEL, True))
             return self.async_create_entry(title=self._data[CONF_NAME], data=dict(self._data))
 
@@ -259,30 +259,6 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
             data_schema=schema,
             suggested_values={CONF_INITIAL_USAGE: suggested_usage, CONF_LINK_ENERGY_PANEL: True},
         )
-
-    async def async_step_import(self, import_config: dict[str, Any]) -> FlowResult:
-        """Import a tariff defined in configuration.yaml."""
-        data = dict(import_config)
-        try:
-            TariffEngine.from_settings(
-                {
-                    CONF_TIERS: data.get(CONF_TIERS),
-                    CONF_ZONES: data.get(CONF_ZONES),
-                    CONF_USAGE_SCOPE: data.get(CONF_USAGE_SCOPE),
-                    CONF_PERIOD_START_DAY: data.get(CONF_PERIOD_START_DAY, 1),
-                }
-            )
-        except (TierError, ZoneError, TypeError) as exc:
-            LOGGER.error("Ignoring invalid %s configuration: %s", DOMAIN, exc)
-            return self.async_abort(reason="invalid_yaml")
-        registry_entry = er.async_get(self.hass).async_get(data[CONF_SOURCE_ENTITY])
-        unique = registry_entry.unique_id if registry_entry and registry_entry.unique_id else data[CONF_SOURCE_ENTITY]
-        await self.async_set_unique_id(f"{DOMAIN}_{unique}")
-        self._abort_if_unique_id_configured()
-        data.setdefault(CONF_NAME, self._source_name(self.hass, data[CONF_SOURCE_ENTITY]))
-        data.setdefault(CONF_SOURCE_UNIQUE_ID, registry_entry.unique_id if registry_entry else None)
-        data.setdefault(CONF_LINK_ENERGY_PANEL, True)
-        return self.async_create_entry(title=data[CONF_NAME], data=data)
 
     @staticmethod
     @callback

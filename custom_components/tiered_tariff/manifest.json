@@ -1,11 +1,14 @@
 {
   "domain": "tiered_tariff",
   "name": "Tiered tariff",
+  "codeowners": ["@beeline09"],
   "config_flow": true,
   "dependencies": [],
-  "after_dependencies": ["recorder"],
-  "integration_type": "service",
+  "documentation": "https://github.com/beeline09/ha-tiered-tariff",
+  "integration_type": "hub",
   "iot_class": "calculated",
+  "issue_tracker": "https://github.com/beeline09/ha-tiered-tariff/issues",
   "requirements": [],
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "after_dependencies": ["recorder"]
 }

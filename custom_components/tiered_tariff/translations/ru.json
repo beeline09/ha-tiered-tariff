@@ -134,8 +134,7 @@
       "price_missing": "Укажите для каждой зоны хотя бы одну цену."
     },
     "abort": {
-      "already_configured": "Для этого счётчика тариф уже настроен.",
-      "invalid_yaml": "Тариф в configuration.yaml описан неверно, подробности в журнале."
+      "already_configured": "Для этого счётчика тариф уже настроен."
     }
   },
   "options": {

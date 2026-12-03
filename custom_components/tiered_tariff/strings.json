@@ -134,8 +134,7 @@
       "price_missing": "Enter at least one price for every zone."
     },
     "abort": {
-      "already_configured": "This meter already has a tariff.",
-      "invalid_yaml": "The tariff in configuration.yaml is not valid; see the log."
+      "already_configured": "This meter already has a tariff."
     }
   },
   "options": {
