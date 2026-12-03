@@ -9,6 +9,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .config_flow import TieredTariffConfigFlow  # noqa: F401 - registers the config flow
@@ -19,6 +20,9 @@ from .forms import number
 
 PLATFORMS = [Platform.SENSOR]
 SERVICE_SET_PERIOD_USAGE = "set_period_usage"
+
+# Tariffs come from config entries only: the key in configuration.yaml takes no options
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 def _as_list(value: Any) -> list:

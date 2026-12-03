@@ -1,6 +1,8 @@
 {
   "domain": "tiered_tariff",
   "name": "Tiered tariff",
+  "after_dependencies": ["recorder"],
+  "categories": ["energy", "helpers.calculate_value"],
   "codeowners": ["@beeline09"],
   "config_flow": true,
   "dependencies": [],
@@ -9,6 +11,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/beeline09/ha-tiered-tariff/issues",
   "requirements": [],
-  "version": "1.0.0",
-  "after_dependencies": ["recorder"]
+  "version": "1.0.0"
 }
