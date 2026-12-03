@@ -1,0 +1,11 @@
+{
+  "domain": "tiered_tariff",
+  "name": "Tiered tariff",
+  "config_flow": true,
+  "dependencies": [],
+  "after_dependencies": ["recorder"],
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "1.0.0"
+}

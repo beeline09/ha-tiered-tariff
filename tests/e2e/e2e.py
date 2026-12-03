@@ -1,0 +1,433 @@
+"""End-to-end test of the Tiered tariff integration.
+
+Runs inside the throwaway Home Assistant container (python3 with aiohttp):
+
+    docker exec -i ha-tariff-test python3 - phase1 < tests/e2e/e2e.py
+    docker exec -i ha-tariff-test python3 - phase2 < tests/e2e/e2e.py   # after a restart
+
+The meters are input_number helpers, so the test sets readings directly and
+never waits for time to pass. It drives the real config flow, options flow,
+services and the Energy panel through the REST and WebSocket APIs on localhost.
+"""
+import asyncio
+import datetime
+import json
+import sys
+import zoneinfo
+
+import aiohttp
+
+BASE = "http://127.0.0.1:8123"
+CLIENT_ID = BASE + "/"
+USER, PASSWORD = "test", "TestPass12345"
+TOKEN_FILE = "/config/e2e_token.json"
+T1 = [(1100, 8.31), (1700, 11.7), (None, 17.84)]
+
+
+def tier_cost(usage, tiers=T1):
+    total, low = 0.0, 0.0
+    for limit, price in tiers:
+        if usage <= low:
+            break
+        high = float("inf") if limit is None else limit
+        total += (min(usage, high) - low) * price
+        low = high
+    return total
+
+
+class Fail(Exception):
+    pass
+
+
+def check(cond, label):
+    print(("  OK   " if cond else "  FAIL ") + label, flush=True)
+    if not cond:
+        raise Fail(label)
+
+
+class Api:
+    def __init__(self, session):
+        self.session = session
+        self.ws = None
+        self.mid = 0
+        self.pending = []
+
+    async def connect(self):
+        """Get a token: create the owner on the first start, refresh it later."""
+        async with self.session.get(BASE + "/api/onboarding") as resp:
+            steps = {step["step"]: step["done"] for step in await resp.json()}
+        if not steps.get("user"):
+            async with self.session.post(
+                BASE + "/api/onboarding/users",
+                json={"client_id": CLIENT_ID, "language": "ru", "name": "Test",
+                      "username": USER, "password": PASSWORD},
+            ) as resp:
+                code = (await resp.json())["auth_code"]
+            form = {"grant_type": "authorization_code", "code": code, "client_id": CLIENT_ID}
+        else:
+            saved = json.load(open(TOKEN_FILE))
+            form = {"grant_type": "refresh_token", "refresh_token": saved["refresh_token"], "client_id": CLIENT_ID}
+        async with self.session.post(BASE + "/auth/token", data=form) as resp:
+            body = await resp.json()
+        if "access_token" not in body:
+            raise Fail(f"auth failed: {body}")
+        if form["grant_type"] == "authorization_code":
+            json.dump({"refresh_token": body["refresh_token"]}, open(TOKEN_FILE, "w"))
+        self.ws = await self.session.ws_connect(BASE + "/api/websocket")
+        first = await self.ws.receive_json()
+        assert first["type"] == "auth_required", first
+        self.token = body["access_token"]
+        await self.ws.send_json({"type": "auth", "access_token": self.token})
+        answer = await self.ws.receive_json()
+        assert answer["type"] == "auth_ok", answer
+
+    async def call(self, **payload):
+        self.mid += 1
+        await self.ws.send_json({"id": self.mid, **payload})
+        while True:
+            msg = await self.ws.receive_json()
+            if msg.get("id") == self.mid:
+                if msg.get("success") is False:
+                    raise Fail(f"{payload.get('type')} -> {msg.get('error')}")
+                return msg
+
+    async def state(self, entity_id):
+        result = await self.call(type="get_states")
+        for st in result["result"]:
+            if st["entity_id"] == entity_id:
+                return st
+        return None
+
+    async def value(self, entity_id):
+        st = await self.state(entity_id)
+        if st is None or st["state"] in ("unknown", "unavailable"):
+            return None
+        return float(st["state"])
+
+    async def set_meter(self, helper, value):
+        await self.call(type="call_service", domain="input_number", service="set_value",
+                        service_data={"value": value}, target={"entity_id": [f"input_number.{helper}"]})
+
+    async def energy(self):
+        """Energy dashboard preferences."""
+        return (await self.call(type="energy/get_prefs"))["result"]
+
+    async def registry(self, entry_id):
+        result = await self.call(type="config/entity_registry/list")
+        return {e["unique_id"].split("_", 1)[1]: e["entity_id"]
+                for e in result["result"] if e.get("config_entry_id") == entry_id}
+
+    async def rest(self, method, path, **kwargs):
+        """Call the REST API with the token of this session."""
+        async with self.session.request(method, BASE + path, headers={"Authorization": f"Bearer {self.token}"},
+                                        **kwargs) as resp:
+            text = await resp.text()
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = text
+        if resp.status >= 400:
+            raise Fail(f"{method} {path} -> {resp.status} {str(body)[:600]}")
+        return body
+
+    async def drop_flows(self):
+        """Forget the flows that earlier checks left unfinished (Home Assistant does not list user flows)."""
+        for flow_id in self.pending:
+            await self.rest("DELETE", f"/api/config/config_entries/flow/{flow_id}")
+        print(f"dropped {len(self.pending)} unfinished flow(s)", flush=True)
+        self.pending = []
+
+    async def registry_entry(self, entity_id):
+        result = await self.call(type="config/entity_registry/list")
+        return next((e for e in result["result"] if e["entity_id"] == entity_id), None)
+
+    async def flow(self, kind, handler, steps):
+        """Run a config or options flow (REST) through the given list of user inputs."""
+        path = "/api/config/config_entries/flow" if kind == "flow" else "/api/config/config_entries/options/flow"
+        result = await self.rest("POST", path, json={"handler": handler})
+        flow_id = result["flow_id"]
+        self.pending.append(flow_id)
+        seen = [result.get("step_id") or result["type"]]
+        for index, user_input in enumerate(steps, 1):
+            try:
+                result = await self.rest("POST", f"{path}/{flow_id}", json=user_input)
+            except Fail as exc:
+                pending = (await self.call(type="config_entries/flow/progress"))["result"]
+                raise Fail(f"{exc} | step {index} after {seen}; in progress: "
+                           f"{[(f.get('handler'), f.get('step_id')) for f in pending]}") from None
+            if result["type"] in ("create_entry", "abort") and flow_id in self.pending:
+                self.pending.remove(flow_id)
+            if result["type"] == "form" and result.get("errors"):
+                raise Fail(f"form errors at {result.get('step_id')}: {result['errors']}")
+            if result["type"] == "abort" and index < len(steps):
+                raise Fail(f"flow aborted at step {index} after {seen}: {result.get('reason')}")
+            seen.append(result.get("step_id") or result["type"])
+        return result, seen
+
+    async def wait_value(self, entity_id, timeout=40):
+        """Wait until the entity has a numeric state; return it."""
+        for _ in range(timeout // 2 + 1):
+            value = await self.value(entity_id)
+            if value is not None:
+                return value
+            await asyncio.sleep(2)
+        raise Fail("timeout waiting for " + entity_id)
+
+    async def wait_registry(self, entry_id, timeout=40):
+        for _ in range(timeout // 2 + 1):
+            reg = await self.registry(entry_id)
+            if reg:
+                return reg
+            await asyncio.sleep(2)
+        raise Fail("timeout waiting for entities of " + entry_id)
+
+    async def wait_until(self, probe, timeout=30, label=None):
+        """Poll the coroutine `probe` until it returns a truthy value."""
+        for _ in range(timeout // 2 + 1):
+            value = await probe()
+            if value:
+                return value
+            await asyncio.sleep(2)
+        raise Fail("timeout: " + (label or getattr(probe, "__name__", "condition")))
+
+
+async def wait_api(session, timeout=240):
+    for _ in range(timeout // 2):
+        try:
+            async with session.get(BASE + "/api/") as resp:
+                if resp.status in (200, 401):
+                    return
+        except aiohttp.ClientError:
+            pass
+        await asyncio.sleep(2)
+    raise Fail("api did not come up")
+
+
+async def phase1():
+    async with aiohttp.ClientSession() as session:
+        await wait_api(session)
+        api = Api(session)
+        await api.connect()
+        await api.drop_flows()
+        await api.set_meter("test_meter", 1000.0)   # the first reading is the base line
+        await api.wait_value("sensor.test_meter")
+        print("connected; meters ready", flush=True)
+
+        grid = {"type": "grid", "stat_energy_from": "sensor.test_meter", "stat_energy_to": None, "stat_cost": None,
+                "stat_compensation": None, "entity_energy_price": None, "number_energy_price": 5.0,
+                "entity_energy_price_export": None, "number_energy_price_export": None,
+                "cost_adjustment_day": 0.0, "name": "Тест-счётчик"}
+        await api.call(type="energy/save_prefs", energy_sources=[grid])
+        info = await api.energy()
+        check(info["energy_sources"][0]["number_energy_price"] == 5.0, "energy panel prepared (fixed price 5.0)")
+
+        # --- rejected inputs (before any tariff exists: the meter gets its unique id at step one)
+        print("== validation", flush=True)
+        try:
+            await api.flow("flow", "tiered_tariff", [
+                {"source_entity_id": "sensor.test_meter", "name": "x"},
+                {"period_start_day": 1, "price_1": 1, "limit_1": 100, "price_2": 2, "limit_2": 50, "price_3": 3},
+            ])
+            check(False, "limits must increase")
+        except Fail as exc:
+            check("limits_not_increasing" in str(exc), f"limits must increase (form error: {exc})")
+        await api.drop_flows()
+
+        # --- config flow A: progressive tariff, three ranges
+        print("== config flow: progressive tariff", flush=True)
+        result, seen = await api.flow("flow", "tiered_tariff", [
+            {"source_entity_id": "sensor.test_meter", "name": "Электроэнергия"},
+            {"period_start_day": 1, "price_1": 8.31, "limit_1": 1100, "price_2": 11.7, "limit_2": 1700, "price_3": 17.84},
+            {"use_zones": False},
+            {"initial_usage": 1098.0, "link_energy_panel": True},
+        ])
+        check(seen == ["user", "tiers", "zones", "finish", "create_entry"], f"steps {seen}")
+        entry_a = result["result"]["entry_id"]
+        ents = await api.wait_registry(entry_a)
+        print("entities:", sorted(ents))
+        check(set(ents) == {"period_energy", "period_cost", "rate", "average_rate", "next_tier", "forecast_energy",
+                            "forecast_cost"}, "tariff without zones creates exactly 7 entities")
+        usage = await api.wait_value(ents["period_energy"])
+        check(usage == 1098.0, f"usage starts from the given initial value ({usage})")
+        st = await api.state(ents["period_energy"])
+        check(st["attributes"]["source_entity_id"] == "sensor.test_meter", "source attribute")
+        rate = await api.state(ents["rate"])
+        check(rate["state"] == "8.31" and rate["attributes"]["tier"] == 1 and rate["attributes"]["zone"] is None,
+              f"rate in range 1, no zone ({rate['state']})")
+        reg_entry = await api.registry_entry(ents["rate"])
+        unit = reg_entry.get("unit_of_measurement") if reg_entry else None
+        check(unit in (None, "₽/kWh"), f"price unit ({unit})")
+        cost = await api.value(ents["period_cost"])
+        check(abs(cost - tier_cost(usage)) < 0.01, f"cost = sum of ranges ({cost:.2f})")
+        info = await api.energy()
+        src = info["energy_sources"][0]
+        check(src["entity_energy_price"] == ents["rate"] and src["number_energy_price"] is None,
+              "energy panel uses the rate sensor as price")
+
+        async def usage_is(target):
+            value = await api.value(ents["period_energy"])
+            return abs((value or 0) - target) < 1e-6
+
+        # --- the range boundaries, driven by the meter
+        print("== range boundaries", flush=True)
+        base = await api.value("sensor.test_meter")
+        await api.set_meter("test_meter", base + 2.0)      # usage 1100 -> range 2
+        await api.wait_until(lambda: usage_is(1100.0), label="usage 1100")
+        rate = await api.state(ents["rate"])
+        check(rate["state"] == "11.7" and rate["attributes"]["tier"] == 2, f"usage 1100 -> range 2 ({rate['state']})")
+        check(rate["attributes"]["remaining_in_tier"] == 600.0, "remaining in range 2")
+        await api.set_meter("test_meter", base + 602.5)    # usage 1700.5 -> range 3
+        await api.wait_until(lambda: usage_is(1700.5), label="usage 1700.5")
+        rate = await api.state(ents["rate"])
+        check(rate["state"] == "17.84" and rate["attributes"]["tier"] == 3, f"usage 1700.5 -> range 3 ({rate['state']})")
+        cost = await api.value(ents["period_cost"])
+        check(abs(cost - tier_cost(1700.5)) < 0.01, f"cost exact across two boundaries ({cost:.2f})")
+        check((await api.value(ents["next_tier"])) == 0.0, "nothing left in the last range")
+
+        # --- config flow B: time zones only
+        print("== config flow: time zones", flush=True)
+        # the boundary lies an hour ahead in the Home Assistant time zone
+        tz = zoneinfo.ZoneInfo((await api.call(type="get_config"))["result"]["time_zone"])
+        boundary = (datetime.datetime.now(tz) + datetime.timedelta(hours=1)).replace(second=0, microsecond=0)
+        today = datetime.datetime.now(tz).date()
+        expected_zone = "A" if boundary.date() == today else "B"
+        hhmm = boundary.strftime("%H:%M") + ":00"
+        result, seen = await api.flow("flow", "tiered_tariff", [
+            {"source_entity_id": "sensor.test_meter_two", "name": "День-ночь"},
+            {"period_start_day": 1, "price_1": 5.0},
+            {"use_zones": True},
+            {"zone_1_name": "A", "zone_1_start": "00:00:00", "zone_1_end": hhmm, "zone_1_price_1": 3.0,
+             "zone_2_name": "B", "zone_2_start": hhmm, "zone_2_end": "00:00:00", "zone_2_price_1": 7.0,
+             "usage_scope": "total"},
+            {"initial_usage": 0.0, "link_energy_panel": False},
+        ])
+        check(seen[1:] == ["tiers", "zones", "zone_detail", "finish", "create_entry"], f"steps {seen}")
+        entry_b = result["result"]["entry_id"]
+        ents_b = await api.wait_registry(entry_b)
+        check(set(ents_b) == {"period_energy", "period_cost", "rate", "average_rate", "next_tier", "forecast_energy",
+                              "forecast_cost", "current_zone", "next_zone_change", "zone_energy_0", "zone_energy_1",
+                              "zone_cost_0", "zone_cost_1"},
+              f"tariff with two zones creates 13 entities ({len(ents_b)})")
+        zone = await api.state(ents_b["current_zone"])
+        check(zone["state"] == expected_zone, f"current zone {expected_zone} ({zone['state']})")
+        expected_price = "3.0" if expected_zone == "A" else "7.0"
+        check((await api.state(ents_b["rate"]))["state"] == expected_price, f"price of zone {expected_zone}")
+        nxt = await api.state(ents_b["next_zone_change"])
+        check(datetime.datetime.fromisoformat(nxt["state"]) == boundary, f"next zone change {nxt['state']}")
+        zone_index = 0 if expected_zone == "A" else 1
+
+        async def zone_has_energy():
+            return await api.value(ents_b[f"zone_energy_{zone_index}"])
+
+        await api.set_meter("test_meter_two", 1.0)
+        ua = await api.wait_until(zone_has_energy, label="zone usage")
+        check(abs(ua - 1.0) < 1e-6, f"usage counted in zone {expected_zone} ({ua})")
+        zb = await api.state(ents_b[f"zone_cost_{zone_index}"])
+        check(abs(float(zb["state"]) - float(expected_price)) < 0.01,
+              f"zone {expected_zone} cost at {expected_price} ({zb['state']})")
+
+        # --- a second tariff for the same meter is rejected
+        print("== duplicate", flush=True)
+        result, _seen = await api.flow("flow", "tiered_tariff", [{"source_entity_id": "sensor.test_meter", "name": "x"}])
+        check(result["type"] == "abort" and result["reason"] == "already_configured",
+              "second tariff for the same meter rejected")
+
+        # --- rename of the meter entity
+        print("== rename of the meter", flush=True)
+        before = await api.value(ents["period_energy"])
+        await api.call(type="config/entity_registry/update", entity_id="sensor.test_meter",
+                       new_entity_id="sensor.test_meter_renamed")
+
+        async def follows():
+            st = await api.state(ents["period_energy"])
+            return st["attributes"].get("source_entity_id") == "sensor.test_meter_renamed"
+
+        await api.wait_until(follows, label="coordinator follows the rename")
+        check(True, "coordinator follows the new entity id")
+        base = await api.value("sensor.test_meter_renamed")
+        await api.set_meter("test_meter", base + 3.0)
+        await api.wait_until(lambda: usage_is(before + 3.0), label="usage after rename")
+        check(True, f"usage keeps growing after the rename ({before} -> {before + 3.0})")
+        entries = (await api.call(type="config_entries/get"))["result"]
+        entry = [e for e in entries if e["entry_id"] == entry_a][0]
+        stored = entry.get("data", {}).get("source_entity_id")
+        check(stored in (None, "sensor.test_meter_renamed"), f"new entity id remembered in the entry ({stored})")
+        async def panel_follows():
+            prefs = await api.energy()
+            return prefs["energy_sources"][0]["stat_energy_from"] == "sensor.test_meter_renamed"
+
+        try:  # the Energy dashboard is migrated by Home Assistant itself, slightly later
+            await api.wait_until(panel_follows, timeout=12, label="energy panel rename")
+            check(True, "(energy panel source renamed by Home Assistant)")
+        except Fail:
+            print("  NOTE  the Energy panel still names the old entity id after 12 s", flush=True)
+
+        # --- service
+        print("== service", flush=True)
+        await api.call(type="call_service", domain="tiered_tariff", service="set_period_usage",
+                       service_data={"usage": 1200.0}, target={"entity_id": [ents["period_energy"]]})
+        await api.wait_until(lambda: usage_is(1200.0), label="usage set by the service")
+        cost = await api.value(ents["period_cost"])
+        check(abs(cost - tier_cost(1200.0)) < 0.01, f"cost recalculated by the service ({cost:.2f})")
+        check((await api.state(ents["rate"]))["state"] == "11.7", "rate back in range 2")
+
+        json.dump({"entry_a": entry_a, "entry_b": entry_b, "ents": ents, "ents_b": ents_b, "usage": 1200.0},
+                  open("/config/e2e_state.json", "w"))
+        print("PHASE1 PASSED", flush=True)
+
+
+async def phase2():
+    """After a restart of the instance: the state continues; options flow; removal."""
+    async with aiohttp.ClientSession() as session:
+        await wait_api(session)
+        saved = json.load(open("/config/e2e_state.json"))
+        entry_a, entry_b, ents, ents_b = saved["entry_a"], saved["entry_b"], saved["ents"], saved["ents_b"]
+        api = Api(session)
+        await api.connect()
+        print("connected after restart", flush=True)
+        usage = await api.wait_value(ents["period_energy"])
+        check(usage >= saved["usage"], f"usage kept after the restart ({usage} >= {saved['usage']})")
+        cost = await api.value(ents["period_cost"])
+        check(abs(cost - tier_cost(usage)) < 0.01, f"cost kept in step with usage ({cost:.2f})")
+        zone = await api.state(ents_b["current_zone"])
+        check(zone["state"] == "A", f"zone restored ({zone['state']})")
+
+        print("== options flow", flush=True)
+        result, seen = await api.flow("options", entry_a, [
+            {"source_entity_id": "sensor.test_meter_renamed", "name": "Электроэнергия 2", "link_energy_panel": True},
+            {"period_start_day": 1, "price_1": 9.0, "limit_1": 1100, "price_2": 11.7, "limit_2": 1150, "price_3": 17.84},
+            {"use_zones": False},
+        ])
+        check(seen == ["init", "tiers", "zones", "create_entry"], f"steps {seen}")
+
+        async def rate_is_17_84():
+            st = await api.state(ents["rate"])
+            if st is None or st["state"] in ("unknown", "unavailable"):
+                return None
+            return st if float(st["state"]) == 17.84 and st["attributes"]["tiers"][1]["limit"] == 1150.0 else None
+
+        st = await api.wait_until(rate_is_17_84, timeout=60, label="rate after options")
+        check(True, f"rate in range 3 after the new limit ({st['state']}, tiers {st['attributes']['tiers']})")
+        entries = (await api.call(type="config_entries/get"))["result"]
+        entry = [e for e in entries if e["entry_id"] == entry_a][0]
+        check(entry.get("title") == "Электроэнергия 2", f"title updated ({entry.get('title')})")
+        print("options:", entry.get("options"))
+        check((await api.value(ents["period_energy"])) >= saved["usage"], "usage survived the reload")
+
+        print("== removal", flush=True)
+        info = await api.energy()
+        check(info["energy_sources"][0].get("entity_energy_price") == ents["rate"], "still linked before removal")
+        await api.rest("DELETE", f"/api/config/config_entries/entry/{entry_a}")
+        await asyncio.sleep(5)
+        info = await api.energy()
+        check(info["energy_sources"][0].get("entity_energy_price") is None, "energy panel released the price")
+        check(await api.state(ents["rate"]) is None, "entities removed")
+        print("PHASE2 PASSED", flush=True)
+
+
+try:
+    phase = sys.argv[1] if len(sys.argv) > 1 else "phase1"
+    asyncio.run(phase1() if phase == "phase1" else phase2())
+except Fail as exc:
+    print("E2E FAILED:", exc)
+    sys.exit(1)

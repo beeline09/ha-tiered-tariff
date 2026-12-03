@@ -1,0 +1,317 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tiered tariff",
+        "description": "Price an energy meter by volume ranges, by time of day, or both.",
+        "data": {
+          "source_entity_id": "Energy sensor",
+          "name": "Name"
+        },
+        "data_description": {
+          "source_entity_id": "The meter whose consumption is counted. It is tracked by its internal id, so you may rename it later.",
+          "name": "Name of the tariff, for example \"Electricity\"."
+        }
+      },
+      "tiers": {
+        "title": "Price ranges by volume",
+        "description": "Enter the upper bound and the price of every range. Leave the upper bound empty for the last range. These prices also apply to the time not covered by time zones.",
+        "data": {
+          "period_start_day": "Day the billing period starts",
+          "limit_1": "Range 1 — upper bound",
+          "price_1": "Range 1 — price",
+          "limit_2": "Range 2 — upper bound",
+          "price_2": "Range 2 — price",
+          "limit_3": "Range 3 — upper bound",
+          "price_3": "Range 3 — price",
+          "limit_4": "Range 4 — upper bound",
+          "price_4": "Range 4 — price",
+          "limit_5": "Range 5 — upper bound",
+          "price_5": "Range 5 — price",
+          "limit_6": "Range 6 — upper bound",
+          "price_6": "Range 6 — price"
+        },
+        "data_description": {
+          "period_start_day": "1 means a calendar month. Use another day if the supplier bills from a fixed day of the month.",
+          "limit_1": "In the unit of the meter (kWh for electricity). Example: 1100.",
+          "price_1": "Price of the first range, per unit of the meter.",
+          "limit_2": "Example: 1700.",
+          "price_2": "Price of the second range, per unit of the meter."
+        }
+      },
+      "zones": {
+        "title": "Price ranges by time of day",
+        "description": "Enable this if the price depends on the time of day: day and night, peak hours, weekdays and weekends.",
+        "data": {
+          "use_zones": "Different prices by time of day"
+        }
+      },
+      "zone_detail": {
+        "title": "Time zones",
+        "description": "A zone is active from the start time (inclusive) to the end time (exclusive). A start later than the end means that the zone crosses midnight. Time not covered by any zone is priced with the base prices. Enter a price for every volume range; a single price applies to all of them.",
+        "data": {
+          "zone_1_name": "Zone 1 — name",
+          "zone_1_start": "Zone 1 — from",
+          "zone_1_end": "Zone 1 — to",
+          "zone_1_days": "Zone 1 — days",
+          "zone_1_price_1": "Zone 1 — price of range 1",
+          "zone_1_price_2": "Zone 1 — price of range 2",
+          "zone_1_price_3": "Zone 1 — price of range 3",
+          "zone_1_price_4": "Zone 1 — price of range 4",
+          "zone_1_price_5": "Zone 1 — price of range 5",
+          "zone_1_price_6": "Zone 1 — price of range 6",
+          "zone_2_name": "Zone 2 — name",
+          "zone_2_start": "Zone 2 — from",
+          "zone_2_end": "Zone 2 — to",
+          "zone_2_days": "Zone 2 — days",
+          "zone_2_price_1": "Zone 2 — price of range 1",
+          "zone_2_price_2": "Zone 2 — price of range 2",
+          "zone_2_price_3": "Zone 2 — price of range 3",
+          "zone_2_price_4": "Zone 2 — price of range 4",
+          "zone_2_price_5": "Zone 2 — price of range 5",
+          "zone_2_price_6": "Zone 2 — price of range 6",
+          "zone_3_name": "Zone 3 — name",
+          "zone_3_start": "Zone 3 — from",
+          "zone_3_end": "Zone 3 — to",
+          "zone_3_days": "Zone 3 — days",
+          "zone_3_price_1": "Zone 3 — price of range 1",
+          "zone_3_price_2": "Zone 3 — price of range 2",
+          "zone_3_price_3": "Zone 3 — price of range 3",
+          "zone_3_price_4": "Zone 3 — price of range 4",
+          "zone_3_price_5": "Zone 3 — price of range 5",
+          "zone_3_price_6": "Zone 3 — price of range 6",
+          "zone_4_name": "Zone 4 — name",
+          "zone_4_start": "Zone 4 — from",
+          "zone_4_end": "Zone 4 — to",
+          "zone_4_days": "Zone 4 — days",
+          "zone_4_price_1": "Zone 4 — price of range 1",
+          "zone_4_price_2": "Zone 4 — price of range 2",
+          "zone_4_price_3": "Zone 4 — price of range 3",
+          "zone_4_price_4": "Zone 4 — price of range 4",
+          "zone_4_price_5": "Zone 4 — price of range 5",
+          "zone_4_price_6": "Zone 4 — price of range 6",
+          "usage_scope": "Volume ranges are counted"
+        },
+        "data_description": {
+          "zone_1_name": "For example \"Night\".",
+          "zone_1_start": "For example 23:00.",
+          "zone_1_end": "For example 07:00.",
+          "zone_1_days": "Leave empty for every day of the week.",
+          "zone_1_price_1": "Price of the first volume range inside this zone.",
+          "usage_scope": "Over the whole meter: one counter decides the range for every zone. Separately in every zone: each zone has its own counter."
+        }
+      },
+      "finish": {
+        "title": "Start values",
+        "description": "The consumption since the start of the current period is taken from the statistics of the meter when they exist. Correct it if the meter was replaced or you know a better value.",
+        "data": {
+          "initial_usage": "Consumption since the start of the period",
+          "link_energy_panel": "Use the price in the Energy dashboard"
+        },
+        "data_description": {
+          "initial_usage": "In the unit of the meter (kWh for electricity).",
+          "link_energy_panel": "The current price becomes the price of the meter in the Energy dashboard, so its cost is calculated by ranges and time zones."
+        }
+      }
+    },
+    "error": {
+      "source_not_found": "This entity does not exist. Pick an energy sensor.",
+      "price_required": "Enter the price of every range.",
+      "tier_gap": "Ranges must be filled one after another, without gaps.",
+      "limits_not_increasing": "Upper bounds must be positive and strictly increasing.",
+      "last_tier_limited": "Leave the upper bound of the last range empty.",
+      "limit_missing": "Only the last range may have no upper bound.",
+      "price_invalid": "Prices must be non-negative numbers.",
+      "no_tiers": "Enter at least one range.",
+      "day_invalid": "The period start day must be between 1 and 28.",
+      "zone_time_required": "Enter the start and the end time of every zone.",
+      "zone_price_required": "Enter at least one price for every zone.",
+      "time_invalid": "Check the times of the zones.",
+      "days_invalid": "Check the days of the zones.",
+      "zone_overlap": "Two zones are active at the same time.",
+      "zones_invalid": "Check the zones.",
+      "zone_invalid": "Check the zones.",
+      "price_missing": "Enter at least one price for every zone."
+    },
+    "abort": {
+      "already_configured": "This meter already has a tariff.",
+      "invalid_yaml": "The tariff in configuration.yaml is not valid; see the log."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tariff settings",
+        "data": {
+          "source_entity_id": "Energy sensor",
+          "name": "Name",
+          "link_energy_panel": "Use the price in the Energy dashboard"
+        },
+        "data_description": {
+          "source_entity_id": "The meter whose consumption is counted.",
+          "link_energy_panel": "The current price becomes the price of the meter in the Energy dashboard."
+        }
+      },
+      "tiers": {
+        "title": "Price ranges by volume",
+        "description": "Enter the upper bound and the price of every range. Leave the upper bound empty for the last range. These prices also apply to the time not covered by time zones.",
+        "data": {
+          "period_start_day": "Day the billing period starts",
+          "limit_1": "Range 1 — upper bound",
+          "price_1": "Range 1 — price",
+          "limit_2": "Range 2 — upper bound",
+          "price_2": "Range 2 — price",
+          "limit_3": "Range 3 — upper bound",
+          "price_3": "Range 3 — price",
+          "limit_4": "Range 4 — upper bound",
+          "price_4": "Range 4 — price",
+          "limit_5": "Range 5 — upper bound",
+          "price_5": "Range 5 — price",
+          "limit_6": "Range 6 — upper bound",
+          "price_6": "Range 6 — price"
+        }
+      },
+      "zones": {
+        "title": "Price ranges by time of day",
+        "description": "Enable this if the price depends on the time of day: day and night, peak hours, weekdays and weekends.",
+        "data": {
+          "use_zones": "Different prices by time of day"
+        }
+      },
+      "zone_detail": {
+        "title": "Time zones",
+        "description": "A zone is active from the start time (inclusive) to the end time (exclusive). A start later than the end means that the zone crosses midnight. Time not covered by any zone is priced with the base prices. Enter a price for every volume range; a single price applies to all of them.",
+        "data": {
+          "zone_1_name": "Zone 1 — name",
+          "zone_1_start": "Zone 1 — from",
+          "zone_1_end": "Zone 1 — to",
+          "zone_1_days": "Zone 1 — days",
+          "zone_1_price_1": "Zone 1 — price of range 1",
+          "zone_1_price_2": "Zone 1 — price of range 2",
+          "zone_1_price_3": "Zone 1 — price of range 3",
+          "zone_1_price_4": "Zone 1 — price of range 4",
+          "zone_1_price_5": "Zone 1 — price of range 5",
+          "zone_1_price_6": "Zone 1 — price of range 6",
+          "zone_2_name": "Zone 2 — name",
+          "zone_2_start": "Zone 2 — from",
+          "zone_2_end": "Zone 2 — to",
+          "zone_2_days": "Zone 2 — days",
+          "zone_2_price_1": "Zone 2 — price of range 1",
+          "zone_2_price_2": "Zone 2 — price of range 2",
+          "zone_2_price_3": "Zone 2 — price of range 3",
+          "zone_2_price_4": "Zone 2 — price of range 4",
+          "zone_2_price_5": "Zone 2 — price of range 5",
+          "zone_2_price_6": "Zone 2 — price of range 6",
+          "zone_3_name": "Zone 3 — name",
+          "zone_3_start": "Zone 3 — from",
+          "zone_3_end": "Zone 3 — to",
+          "zone_3_days": "Zone 3 — days",
+          "zone_3_price_1": "Zone 3 — price of range 1",
+          "zone_3_price_2": "Zone 3 — price of range 2",
+          "zone_3_price_3": "Zone 3 — price of range 3",
+          "zone_3_price_4": "Zone 3 — price of range 4",
+          "zone_3_price_5": "Zone 3 — price of range 5",
+          "zone_3_price_6": "Zone 3 — price of range 6",
+          "zone_4_name": "Zone 4 — name",
+          "zone_4_start": "Zone 4 — from",
+          "zone_4_end": "Zone 4 — to",
+          "zone_4_days": "Zone 4 — days",
+          "zone_4_price_1": "Zone 4 — price of range 1",
+          "zone_4_price_2": "Zone 4 — price of range 2",
+          "zone_4_price_3": "Zone 4 — price of range 3",
+          "zone_4_price_4": "Zone 4 — price of range 4",
+          "zone_4_price_5": "Zone 4 — price of range 5",
+          "zone_4_price_6": "Zone 4 — price of range 6",
+          "usage_scope": "Volume ranges are counted"
+        }
+      }
+    },
+    "error": {
+      "source_not_found": "This entity does not exist. Pick an energy sensor.",
+      "price_required": "Enter the price of every range.",
+      "tier_gap": "Ranges must be filled one after another, without gaps.",
+      "limits_not_increasing": "Upper bounds must be positive and strictly increasing.",
+      "last_tier_limited": "Leave the upper bound of the last range empty.",
+      "limit_missing": "Only the last range may have no upper bound.",
+      "price_invalid": "Prices must be non-negative numbers.",
+      "no_tiers": "Enter at least one range.",
+      "day_invalid": "The period start day must be between 1 and 28.",
+      "zone_time_required": "Enter the start and the end time of every zone.",
+      "zone_price_required": "Enter at least one price for every zone.",
+      "time_invalid": "Check the times of the zones.",
+      "days_invalid": "Check the days of the zones.",
+      "zone_overlap": "Two zones are active at the same time.",
+      "zones_invalid": "Check the zones.",
+      "zone_invalid": "Check the zones.",
+      "price_missing": "Enter at least one price for every zone."
+    },
+    "abort": {
+      "already_configured": "This meter already has a tariff."
+    }
+  },
+  "selector": {
+    "weekday": {
+      "options": {
+        "0": "Monday",
+        "1": "Tuesday",
+        "2": "Wednesday",
+        "3": "Thursday",
+        "4": "Friday",
+        "5": "Saturday",
+        "6": "Sunday"
+      }
+    },
+    "usage_scope": {
+      "options": {
+        "total": "Over the whole meter",
+        "zone": "Separately in every zone"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "period_energy": {
+        "name": "Consumption this period"
+      },
+      "period_cost": {
+        "name": "Cost this period"
+      },
+      "rate": {
+        "name": "Current price"
+      },
+      "average_rate": {
+        "name": "Average price this period"
+      },
+      "next_tier": {
+        "name": "Left in current range"
+      },
+      "forecast_energy": {
+        "name": "Forecast consumption this period"
+      },
+      "forecast_cost": {
+        "name": "Forecast cost this period"
+      },
+      "current_zone": {
+        "name": "Current zone",
+        "state": {
+          "base": "Base price"
+        }
+      },
+      "next_zone_change": {
+        "name": "Next zone change"
+      },
+      "zone_energy": {
+        "name": "Consumption: {zone_name}"
+      },
+      "zone_cost": {
+        "name": "Cost: {zone_name}"
+      }
+    }
+  },
+  "issues": {
+    "source_not_found": {
+      "title": "The meter of the tariff was not found",
+      "description": "The energy sensor {entity_id} does not exist any more. Open the settings of the tariff and pick the meter again."
+    }
+  }
+}
