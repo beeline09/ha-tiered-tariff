@@ -123,6 +123,8 @@
       "limit_missing": "Only the last range may have no upper bound.",
       "price_invalid": "Prices must be non-negative numbers.",
       "not_a_number": "Enter numbers only, for example 8.31 or 8,31.",
+      "version_date_invalid": "Enter the date as YYYY-MM-DD.",
+      "version_in_the_past": "The date must not be earlier than the day the prices in force came into force ({version_since}).",
       "no_tiers": "Enter at least one range.",
       "day_invalid": "The period start day must be between 1 and 28.",
       "zone_time_required": "Enter the start and the end time of every zone.",
@@ -135,26 +137,40 @@
       "price_missing": "Enter at least one price for every zone."
     },
     "abort": {
-      "already_configured": "This meter already has a tariff."
+      "already_configured": "This meter already has a tariff.",
+      "version_duplicate": "One date is given twice.",
+      "no_versions": "At least one tariff is needed.",
+      "version_shape": "Check the list of the tariff versions."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Tariff settings",
+        "description": "Prices in force since: {version_since}. Leave the date empty to change them. With a date, the ranges on the next steps are new prices: they come into force at midnight of that day, and what was counted before keeps its prices. A date in the past is allowed as well: the consumption since that day is priced again by the statistics of the meter.",
         "data": {
           "source_entity_id": "Energy sensor",
           "name": "Name",
-          "link_energy_panel": "Use the price in the Energy dashboard"
+          "link_energy_panel": "Use the price in the Energy dashboard",
+          "new_from": "New prices from"
         },
         "data_description": {
           "source_entity_id": "The meter whose consumption is counted.",
-          "link_energy_panel": "The current price becomes the price of the meter in the Energy dashboard."
+          "link_energy_panel": "The current price becomes the price of the meter in the Energy dashboard.",
+          "new_from": "Leave empty to change the prices in force now. A version scheduled for a date you enter again can be changed or removed."
+        }
+      },
+      "existing": {
+        "title": "This date already has prices",
+        "description": "The tariff version scheduled for this day has not come into force yet. Change its prices or remove it.",
+        "menu_options": {
+          "change": "Change the version",
+          "remove": "Remove the version"
         }
       },
       "tiers": {
         "title": "Price ranges by volume",
-        "description": "Enter the upper bound and the price of every range. Leave the upper bound empty for the last range. These prices also apply to the time not covered by time zones.",
+        "description": "Enter the upper bound and the price of every range. Leave the upper bound empty for the last range. These prices also apply to the time not covered by time zones. In force from: {in_force_since}.",
         "data": {
           "period_start_day": "Day the billing period starts",
           "limit_1": "Range 1 — upper bound",
@@ -235,6 +251,8 @@
       "limit_missing": "Only the last range may have no upper bound.",
       "price_invalid": "Prices must be non-negative numbers.",
       "not_a_number": "Enter numbers only, for example 8.31 or 8,31.",
+      "version_date_invalid": "Enter the date as YYYY-MM-DD.",
+      "version_in_the_past": "The date must not be earlier than the day the prices in force came into force ({version_since}).",
       "no_tiers": "Enter at least one range.",
       "day_invalid": "The period start day must be between 1 and 28.",
       "zone_time_required": "Enter the start and the end time of every zone.",
@@ -247,7 +265,10 @@
       "price_missing": "Enter at least one price for every zone."
     },
     "abort": {
-      "already_configured": "This meter already has a tariff."
+      "already_configured": "This meter already has a tariff.",
+      "version_duplicate": "One date is given twice.",
+      "no_versions": "At least one tariff is needed.",
+      "version_shape": "Check the list of the tariff versions."
     }
   },
   "selector": {

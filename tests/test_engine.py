@@ -31,6 +31,7 @@ from tiered_tariff.engine import (  # noqa: E402
     ZoneError,
     next_zone_change,
     split_interval,
+    validate_schedule,
     validate_zones,
     zone_index_at,
 )
@@ -353,10 +354,10 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(state.cost, 1100 * 8.266 + 100 * 17.84)
         new = self.engine()
         self.assertNotEqual(state.priced_with, new.fingerprint)
-        new.reprice(state)
+        new.reprice(state, at("2026-12-03 21:00"))
         self.assertAlmostEqual(state.cost, tier_cost(1200.0, new.tiers))
         self.assertEqual(state.priced_with, new.fingerprint)
-        new.reprice(state)  # repeated pricing changes nothing
+        new.reprice(state, at("2026-12-03 21:00"))  # repeated pricing changes nothing
         self.assertAlmostEqual(state.cost, tier_cost(1200.0, new.tiers))
 
     def test_reprice_with_separate_zone_counters_is_exact(self) -> None:
@@ -367,7 +368,7 @@ class EngineTests(unittest.TestCase):
         old.apply_reading(state, 6.0, at("2026-12-03 08:00"))  # one hour of the night zone, one hour outside
         self.assertEqual((state.zone_usage, state.base_usage), ([3.0], 3.0))
         new = self.engine(tiers=[{"limit": 5, "price": 6}, {"limit": None, "price": 9}], zones=zones, scope="zone")
-        new.reprice(state)
+        new.reprice(state, at("2026-12-03 21:00"))
         self.assertAlmostEqual(state.cost, 3 * 6 + 3 * 4)
         self.assertAlmostEqual(state.zone_cost[0], 12.0)
 
@@ -377,7 +378,7 @@ class EngineTests(unittest.TestCase):
         state = TariffState()
         engine.apply_reading(state, 0.0, at("2026-12-03 06:00"))
         engine.apply_reading(state, 20.0, at("2026-12-03 08:00"))  # half in the night zone, half outside
-        engine.reprice(state)
+        engine.reprice(state, at("2026-12-03 08:00"))
         self.assertAlmostEqual(state.cost, 10 * (0.5 * 4 + 0.5 * 5) + 10 * (0.5 * 4 + 0.5 * 8))
         self.assertAlmostEqual(sum(state.zone_cost), 10 * 0.5 * 4 + 10 * 0.5 * 4)
         # Below the first range the order of consumption does not matter: the price is exact
@@ -385,6 +386,188 @@ class EngineTests(unittest.TestCase):
         engine.apply_reading(small, 0.0, at("2026-12-03 06:00"))
         engine.apply_reading(small, 6.0, at("2026-12-03 08:00"))
         self.assertAlmostEqual(small.cost, 3 * 4 + 3 * 5)
+
+
+class VersionTests(unittest.TestCase):
+    """Tariff versions: new prices from a date, the past keeps its prices."""
+
+    FIRST = {"from": None, "tiers": [{"limit": None, "price": 8.31}], "zones": []}
+    SECOND = {"from": "2026-12-10", "tiers": [{"limit": None, "price": 10.0}], "zones": []}
+
+    def engine(self, schedule, scope="total") -> TariffEngine:
+        return TariffEngine.from_settings({"schedule": schedule, "usage_scope": scope, "period_start_day": 1})
+
+    def test_schedule_is_ordered_and_checked(self) -> None:
+        earlier = {"from": "2026-11-01", "tiers": [{"limit": None, "price": 1}], "zones": []}
+        versions = validate_schedule([self.SECOND, self.FIRST, earlier])
+        self.assertEqual([version.key for version in versions], ["", "2026-11-01", "2026-12-10"])
+        for bad in (
+            [self.FIRST, self.FIRST],  # two versions without a date
+            [self.SECOND, dict(self.SECOND, tiers=[{"limit": None, "price": 3}])],  # one date twice
+            [dict(self.SECOND, **{"from": "tomorrow"})],  # not a date
+            [{"from": "2026-12-10", "tiers": [], "zones": []}],  # no ranges
+            [],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(TierError):
+                validate_schedule(bad)
+
+    def test_settings_written_before_versions_still_work(self) -> None:
+        engine = TariffEngine.from_settings({"tiers": OWNER_TIERS, "zones": [], "usage_scope": "total"})
+        self.assertEqual(len(engine.versions), 1)
+        self.assertIsNone(engine.versions[0].start)
+        self.assertEqual(engine.tiers[0].price, 8.31)
+
+    def test_reading_across_the_day_a_version_comes_into_force(self) -> None:
+        engine = self.engine([self.FIRST, self.SECOND])
+        state = TariffState()
+        engine.apply_reading(state, 0.0, at("2026-12-09 23:00"))
+        engine.apply_reading(state, 20.0, at("2026-12-10 01:00"))
+        self.assertAlmostEqual(state.cost, 10 * 8.31 + 10 * 10.0)
+        self.assertAlmostEqual(state.since_usage, 10.0)
+        self.assertAlmostEqual(state.since_cost, 100.0)
+        self.assertEqual(state.version_key, "2026-12-10")
+        self.assertEqual(engine.current.key, "2026-12-10")  # the reading itself moved the engine to it
+        self.assertEqual(engine.tiers[0].price, 10.0)
+        self.assertFalse(engine.switch(state, engine.version_at(at("2026-12-10 01:00"))))
+
+    DAY = {"name": "День", "start": "07:00:00", "end": "23:00:00", "prices": [2.0]}
+    NIGHT = {"name": "Ночь", "start": "23:00:00", "end": "07:00:00", "prices": [1.0]}
+
+    def test_zones_disappearing_with_the_new_version(self) -> None:
+        # The coordinator switches the engine before the reading that crosses midnight
+        first = {"from": None, "tiers": [{"limit": None, "price": 9.0}], "zones": [self.NIGHT, self.DAY]}
+        second = {"from": "2026-12-10", "tiers": [{"limit": None, "price": 10.0}], "zones": []}
+        engine = self.engine([first, second], scope="zone")
+        state = TariffState()
+        engine.switch(state, engine.version_at(at("2026-12-09 22:00")))
+        engine.apply_reading(state, 0.0, at("2026-12-09 22:00"))
+        engine.apply_reading(state, 1.0, at("2026-12-09 23:00"))  # a day kilowatt-hour at 2
+        engine.apply_reading(state, 2.0, at("2026-12-09 23:59:50"))  # a night one at 1
+        engine.switch(state, engine.version_at(at("2026-12-10 00:00:30")))
+        engine.apply_reading(state, 2.4, at("2026-12-10 00:00:30"))  # 10 seconds at night, 30 after the new prices
+        self.assertAlmostEqual(state.cost, 1 * 2.0 + 1 * 1.0 + 0.1 * 1.0 + 0.3 * 10.0)
+        self.assertAlmostEqual(state.usage, 2.4)
+        self.assertAlmostEqual(state.since_usage, 0.3)
+        self.assertAlmostEqual(state.since_cost, 3.0)
+        self.assertEqual(state.zone_usage, [])
+
+    def test_zones_appearing_with_the_new_version(self) -> None:
+        # No switch by the coordinator: the reading alone crosses midnight
+        first = {"from": None, "tiers": [{"limit": None, "price": 9.0}], "zones": []}
+        second = {"from": "2026-12-10", "tiers": [{"limit": None, "price": 10.0}], "zones": [self.NIGHT]}
+        engine = self.engine([first, second], scope="zone")
+        state = TariffState()
+        engine.apply_reading(state, 0.0, at("2026-12-09 23:00"))
+        engine.apply_reading(state, 2.0, at("2026-12-10 01:00"))  # an hour on each side of midnight
+        self.assertAlmostEqual(state.cost, 1 * 9.0 + 1 * 1.0)
+        self.assertEqual(engine.current.key, "2026-12-10")
+        self.assertAlmostEqual(state.base_usage, 1.0)
+        self.assertAlmostEqual(state.since_usage, 1.0)
+        self.assertAlmostEqual(state.since_zone_usage[0], 1.0)
+
+    def test_the_same_zone_keeps_its_counter_across_versions(self) -> None:
+        first = {"from": None, "tiers": [{"limit": None, "price": 9.0}], "zones": [self.NIGHT]}
+        second = {"from": "2026-12-10", "tiers": [{"limit": None, "price": 10.0}],
+                  "zones": [dict(self.NIGHT, prices=[2.0]), self.DAY]}  # the same name, another place in the list
+        engine = self.engine([first, second], scope="zone")
+        state = TariffState()
+        engine.switch(state, engine.version_at(at("2026-12-09 23:00")))
+        engine.apply_reading(state, 0.0, at("2026-12-09 23:00"))
+        engine.apply_reading(state, 1.0, at("2026-12-09 23:59:50"))  # a night kilowatt-hour at 1
+        engine.switch(state, engine.version_at(at("2026-12-10 00:00:30")))
+        engine.apply_reading(state, 1.4, at("2026-12-10 00:00:30"))  # 10 seconds at 1, 30 at 2
+        self.assertAlmostEqual(state.cost, 1 * 1.0 + 0.1 * 1.0 + 0.3 * 2.0)
+        self.assertAlmostEqual(state.zone_usage[0], 1.4)
+        self.assertAlmostEqual(state.since_usage, 0.3)
+        self.assertAlmostEqual(state.since_cost, 0.6)
+
+    def test_changed_prices_touch_only_the_version_in_force(self) -> None:
+        old_engine = self.engine([self.FIRST, self.SECOND])
+        state = TariffState()
+        old_engine.apply_reading(state, 0.0, at("2026-12-09 23:30"))
+        old_engine.apply_reading(state, 10.0, at("2026-12-10 00:30"))  # half an hour on each side of midnight
+        self.assertAlmostEqual(state.cost, 5 * 8.31 + 5 * 10.0)
+        corrected = self.engine([self.FIRST, dict(self.SECOND, tiers=[{"limit": None, "price": 12.0}])])
+        corrected.switch(state, corrected.version_at(at("2026-12-10 00:30")))
+        corrected.reprice(state, at("2026-12-10 00:30"))
+        self.assertAlmostEqual(state.cost, 5 * 8.31 + 5 * 12.0)  # the first five keep their price
+        self.assertAlmostEqual(state.since_cost, 60.0)
+
+    def test_a_version_entered_after_the_fact_reprices_usage_since_its_date(self) -> None:
+        old_engine = self.engine([self.FIRST])
+        state = TariffState()
+        old_engine.apply_reading(state, 0.0, at("2026-12-01 00:00"))
+        old_engine.apply_reading(state, 100.0, at("2026-12-08 00:00"))
+        self.assertAlmostEqual(state.cost, 100 * 8.31)
+        late = self.engine([self.FIRST, {"from": "2026-12-05", "tiers": [{"limit": None, "price": 10.0}], "zones": []}])
+        late.switch(state, late.version_at(at("2026-12-08 00:00")))
+        late.reprice_since(state, 40.0, at("2026-12-08 00:00"))  # 40 kWh since 05.12 by the statistics
+        self.assertAlmostEqual(state.cost, 60 * 8.31 + 40 * 10.0)
+        self.assertAlmostEqual(state.since_usage, 40.0)
+        self.assertAlmostEqual(state.since_cost, 400.0)
+        self.assertEqual(state.version_key, "2026-12-05")
+
+    def test_without_statistics_the_cost_stays_and_the_version_counts_from_now(self) -> None:
+        old_engine = self.engine([self.FIRST])
+        state = TariffState()
+        old_engine.apply_reading(state, 0.0, at("2026-12-01 00:00"))
+        old_engine.apply_reading(state, 100.0, at("2026-12-08 00:00"))
+        late = self.engine([self.FIRST, {"from": "2026-12-05", "tiers": [{"limit": None, "price": 10.0}], "zones": []}])
+        late.switch(state, late.version_at(at("2026-12-08 00:00")))
+        late.reprice_since(state, None, at("2026-12-08 00:00"))
+        self.assertAlmostEqual(state.cost, 100 * 8.31)
+        self.assertEqual(state.since_usage, 0.0)
+        self.assertEqual(state.version_key, "2026-12-05")
+        late.apply_reading(state, 101.0, at("2026-12-08 01:00"))
+        self.assertAlmostEqual(state.cost, 100 * 8.31 + 10.0)
+
+    def test_switching_before_the_reading_keeps_both_parts_exact(self) -> None:
+        # The coordinator switches the engine to the new version before it hands over the reading
+        engine = self.engine([self.FIRST, self.SECOND])
+        state = TariffState()
+        engine.switch(state, engine.version_at(at("2026-12-09 23:00")))
+        engine.apply_reading(state, 100.0, at("2026-12-09 23:00"))
+        engine.apply_reading(state, 101.0, at("2026-12-09 23:59:50"))
+        self.assertAlmostEqual(state.cost, 8.31)
+        engine.switch(state, engine.version_at(at("2026-12-10 00:00:30")))
+        self.assertEqual(state.since_usage, 0.0)  # the counters of the old version start anew
+        engine.apply_reading(state, 101.3, at("2026-12-10 00:00:30"))  # 10 seconds before midnight, 30 after
+        self.assertAlmostEqual(state.cost, 8.31 + 0.3 * 10 / 40 * 8.31 + 0.3 * 30 / 40 * 10.0)
+        self.assertEqual(state.version_key, "2026-12-10")
+        self.assertAlmostEqual(state.since_usage, 0.3 * 30 / 40)
+        self.assertAlmostEqual(state.since_cost, 0.3 * 30 / 40 * 10.0)
+
+    def test_midnight_passed_without_a_reading_then_the_statistics_know_nothing(self) -> None:
+        # Home Assistant was restarted right after the version came into force, before the next reading
+        engine = self.engine([self.FIRST, self.SECOND])
+        state = TariffState()
+        engine.apply_reading(state, 0.0, at("2026-12-09 23:00"))
+        engine.apply_reading(state, 10.0, at("2026-12-09 23:50"))
+        engine.switch(state, engine.version_at(at("2026-12-10 00:05")))
+        engine.reprice_since(state, 0.0, at("2026-12-10 00:05"))  # nothing was counted since midnight
+        self.assertAlmostEqual(state.cost, 10 * 8.31)
+        self.assertEqual(state.version_key, "2026-12-10")
+        engine.apply_reading(state, 12.0, at("2026-12-10 00:15"))  # 10 minutes before midnight, 15 after
+        self.assertAlmostEqual(state.cost, 10 * 8.31 + 0.8 * 8.31 + 1.2 * 10.0)
+        self.assertAlmostEqual(state.since_usage, 1.2)
+
+    def test_next_version(self) -> None:
+        engine = self.engine([self.FIRST, self.SECOND])
+        self.assertEqual(engine.next_version(at("2026-12-09 12:00")).key, "2026-12-10")
+        self.assertIsNone(engine.next_version(at("2026-12-11 12:00")))
+
+    def test_volume_ranges_continue_across_versions(self) -> None:
+        # The monthly counter is not reset by a new version: only the prices change
+        first = {"from": None, "tiers": [{"limit": 100, "price": 5}, {"limit": None, "price": 8}], "zones": []}
+        second = {"from": "2026-12-10", "tiers": [{"limit": 100, "price": 6}, {"limit": None, "price": 9}], "zones": []}
+        engine = self.engine([first, second])
+        state = TariffState()
+        engine.apply_reading(state, 0.0, at("2026-12-09 22:00"))
+        engine.apply_reading(state, 60.0, at("2026-12-09 23:00"))  # 60 kWh by the first version
+        engine.apply_reading(state, 120.0, at("2026-12-10 01:00"))  # 30 kWh on each side of midnight
+        # 60 × 5, then 30 × 5 (the first range ends at 100), then 10 × 6 and 20 × 9
+        self.assertAlmostEqual(state.cost, 60 * 5 + 30 * 5 + 10 * 6 + 20 * 9)
+        self.assertAlmostEqual(state.since_cost, 10 * 6 + 20 * 9)
 
 
 if __name__ == "__main__":

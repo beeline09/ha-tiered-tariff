@@ -27,9 +27,9 @@ class StatisticsSnapshot:
 
 
 async def async_statistics_since(
-    hass: HomeAssistant, entity_id: str, start_utc: datetime
+    hass: HomeAssistant, entity_id: str, start_utc: datetime, end_utc: datetime | None = None
 ) -> StatisticsSnapshot | None:
-    """Return the recorded consumption of ``entity_id`` since ``start_utc``.
+    """Return the recorded consumption of ``entity_id`` since ``start_utc`` (until ``end_utc``).
 
     Returns None when the recorder is not available or has no statistics for
     the sensor; the caller then falls back to its own bookkeeping.
@@ -50,7 +50,7 @@ async def async_statistics_since(
         data = statistics_during_period(
             hass,
             dt_util.as_utc(start_utc),
-            None,
+            None if end_utc is None else dt_util.as_utc(end_utc),
             {entity_id},
             "hour",
             None,

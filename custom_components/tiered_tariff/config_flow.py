@@ -2,10 +2,13 @@
 
 Steps: ``user`` (meter and name) -> ``tiers`` (volume ranges and base prices)
 -> ``zones`` (whether prices depend on time) -> ``zone_detail`` (time zones)
--> ``finish``. The options flow starts at ``init`` and reuses ``tiers`` onwards.
+-> ``finish``. The options flow starts at ``init`` and reuses ``tiers`` onwards;
+with a date on ``init`` the ranges of the next steps are a new tariff version
+that comes into force that day.
 """
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant import config_entries
@@ -16,24 +19,28 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.util import dt as dt_util
 
-from .calculator import CURRENCY_SYMBOLS, period_bounds
+from .calculator import CURRENCY_SYMBOLS, TierError, period_bounds
 from .const import (
     CONF_ENERGY_UNIT,
     CONF_INITIAL_USAGE,
     CONF_LINK_ENERGY_PANEL,
     CONF_NAME,
     CONF_PERIOD_START_DAY,
+    CONF_SCHEDULE,
     CONF_SOURCE_ENTITY,
     CONF_SOURCE_UNIQUE_ID,
     CONF_TIERS,
     CONF_USAGE_SCOPE,
+    CONF_VERSION_FROM,
     CONF_ZONES,
     DEFAULT_ENERGY_UNIT,
     DOMAIN,
     LOGGER,
     MAX_TIERS,
     USAGE_SCOPE_TOTAL,
+    VERSION_FROM,
 )
+from .engine import TariffEngine, TariffVersion, ZoneError, parse_date, validate_schedule
 from .forms import (
     not_a_number,
     number,
@@ -60,6 +67,7 @@ OPTION_KEYS = (
     CONF_ZONES,
     CONF_USAGE_SCOPE,
     CONF_LINK_ENERGY_PANEL,
+    CONF_SCHEDULE,
 )
 
 
@@ -71,10 +79,24 @@ def _tier_count(data: dict[str, Any]) -> int:
     return len(data.get(CONF_TIERS) or []) or 1
 
 
+def _version_dict(start: date | None, tiers: list[dict], zones: list[dict]) -> dict[str, Any]:
+    """Return one tariff version in the storage format."""
+    return {VERSION_FROM: None if start is None else start.isoformat(), CONF_TIERS: tiers, CONF_ZONES: zones}
+
+
+def _in_force_data(version: TariffVersion) -> dict[str, Any]:
+    """Return a tariff version as plain data (the keys of versions before 1.1.0 are kept in step)."""
+    return {
+        CONF_TIERS: [{"limit": tier.limit, "price": tier.price} for tier in version.tiers],
+        CONF_ZONES: [zone.as_dict() for zone in version.zones],
+    }
+
+
 class TariffFlowBase:
     """Steps shared by the config flow and the options flow."""
 
     _data: dict[str, Any]
+    _in_force_note: str | None = None  # shown on the tiers step: since when these prices are in force
 
     def _price_unit(self) -> str:
         unit = self._data.get(CONF_ENERGY_UNIT) or DEFAULT_ENERGY_UNIT  # type: ignore[attr-defined]
@@ -87,6 +109,7 @@ class TariffFlowBase:
         data_schema: Any,
         suggested_values: dict[str, Any] | None = None,
         errors: dict[str, str] | None = None,
+        description_placeholders: dict[str, str] | None = None,
     ) -> FlowResult:
         """Show a form with suggested values.
 
@@ -98,9 +121,14 @@ class TariffFlowBase:
                 step_id=step_id,
                 data_schema=self.add_suggested_values_to_schema(data_schema, suggested_values),
                 errors=errors,
+                description_placeholders=description_placeholders,
             )
         return self.async_show_form(  # type: ignore[attr-defined]
-            step_id=step_id, data_schema=data_schema, suggested_values=suggested_values, errors=errors
+            step_id=step_id,
+            data_schema=data_schema,
+            suggested_values=suggested_values,
+            errors=errors,
+            description_placeholders=description_placeholders,
         )
 
     async def async_step_tiers(self, user_input: dict[str, Any] | None = None) -> FlowResult:
@@ -134,6 +162,7 @@ class TariffFlowBase:
                 **tiers_suggested(self._data.get(CONF_TIERS)),
             },
             errors=errors,
+            description_placeholders={"in_force_since": self._in_force_note or ""},
         )
 
     async def async_step_zones(self, user_input: dict[str, Any] | None = None) -> FlowResult:
@@ -239,6 +268,10 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
                 # An empty field means "take it from the statistics" (the coordinator does that)
                 self._data[CONF_INITIAL_USAGE] = number(user_input.get(CONF_INITIAL_USAGE))
                 self._data[CONF_LINK_ENERGY_PANEL] = bool(user_input.get(CONF_LINK_ENERGY_PANEL, True))
+                # The first tariff version covers the time before any dated one
+                self._data[CONF_SCHEDULE] = [
+                    _version_dict(None, self._data[CONF_TIERS], self._data.get(CONF_ZONES) or [])
+                ]
                 return self.async_create_entry(title=self._data[CONF_NAME], data=dict(self._data))
 
         suggested_usage = 0.0
@@ -273,29 +306,111 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
 
 
 class TieredTariffOptionsFlow(config_entries.OptionsFlowWithReload, TariffFlowBase):
-    """Change an existing tariff; the entry is reloaded automatically."""
+    """Change an existing tariff; the entry is reloaded automatically.
+
+    Without a date the prices in force are changed and the usage counted since
+    they came into force follows them. With a date the ranges of the next steps
+    are a new tariff version that comes into force at midnight of that day; what
+    was counted before keeps its prices.
+    """
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
+        self._new_from: date | None = None  # the day new prices come into force (None = the version in force)
+
+    def _engine(self) -> TariffEngine | None:
+        """Return the engine of the tariff as it is stored now."""
+        entry = self.config_entry
+        try:
+            return TariffEngine.from_settings({**entry.data, **entry.options})
+        except (TierError, ZoneError, KeyError, TypeError):
+            return None
+
+    def _scheduled_version(self, key: str, now: datetime) -> TariffVersion | None:
+        """Return the version with this date that has not come into force yet."""
+        engine = self._engine()
+        if engine is None or not key:
+            return None
+        version = engine.version_by_key(key)
+        if version is None:
+            return None
+        moment = engine.start_moment(version, now.tzinfo)
+        return version if moment is not None and moment > now else None
+
+    async def async_step_existing(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """A version that has not come into force yet has this date: change it or remove it.
+
+        The items of the menu are the names of the steps they lead to.
+        """
+        return self.async_show_menu(step_id="existing", menu_options=["change", "remove"])
+
+    async def async_step_change(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Change the scheduled version: its ranges and zones are the starting point."""
+        scheduled = self._scheduled_version(
+            self._new_from.isoformat() if self._new_from is not None else "", dt_util.now()
+        )
+        if scheduled is not None:
+            self._data.update(_in_force_data(scheduled))
+        return await self.async_step_tiers()
+
+    async def async_step_remove(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Take the scheduled version out of the tariff; the entry reloads itself."""
+        return await self._async_remove_version()
+
+    async def _async_remove_version(self) -> FlowResult:
+        """Take the version of the chosen date out of the tariff; the entry reloads itself."""
+        entry = self.config_entry
+        engine = self._engine()
+        removed = self._new_from.isoformat() if self._new_from is not None else ""
+        versions = [version for version in engine.versions if version.key != removed] if engine else []
+        try:
+            validate_schedule([version.as_dict() for version in versions])
+        except TierError as exc:
+            return self.async_abort(reason=str(exc))
+        self._data = {**entry.data, **entry.options}
+        self._data[CONF_SCHEDULE] = [version.as_dict() for version in versions]
+        return self.async_create_entry(
+            title="", data={key: self._data.get(key) for key in OPTION_KEYS if key in self._data}
+        )
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        """Meter, name and the Energy dashboard link."""
+        """Meter, name, the Energy dashboard link and the day of new prices."""
         entry = self.config_entry
         errors: dict[str, str] = {}
+        engine = self._engine()
+        in_force = engine.version_at(dt_util.now()) if engine is not None else None
+        since = "—" if in_force is None or in_force.start is None else in_force.start.isoformat()
         if user_input is not None:
             entity_id = user_input[CONF_SOURCE_ENTITY]
+            new_from: date | None = None
+            try:
+                new_from = parse_date(user_input.get(CONF_VERSION_FROM))
+            except TierError:
+                errors["base"] = "version_date_invalid"
             if self.hass.states.get(entity_id) is None:
                 errors[CONF_SOURCE_ENTITY] = "source_not_found"
-            else:
+            if "base" not in errors and new_from is not None and in_force is not None:
+                if in_force.start is not None and new_from < in_force.start:
+                    errors["base"] = "version_in_the_past"
+                elif in_force.start == new_from:
+                    new_from = None  # the version in force itself is what is being changed
+            if not errors:
                 self._async_abort_entries_match({CONF_SOURCE_ENTITY: entity_id})
                 registry_entry = er.async_get(self.hass).async_get(entity_id)
-                self._data[CONF_SOURCE_UNIQUE_ID] = registry_entry.unique_id if registry_entry else None
                 state = self.hass.states.get(entity_id)
                 unit = state.attributes.get("unit_of_measurement") if state is not None else None
+                self._data = {**entry.data, **entry.options}
+                self._data[CONF_SOURCE_UNIQUE_ID] = registry_entry.unique_id if registry_entry else None
                 self._data[CONF_ENERGY_UNIT] = unit if isinstance(unit, str) and unit else DEFAULT_ENERGY_UNIT
                 self._data[CONF_SOURCE_ENTITY] = entity_id
                 self._data[CONF_NAME] = (user_input.get(CONF_NAME) or "").strip() or entry.title
                 self._data[CONF_LINK_ENERGY_PANEL] = bool(user_input.get(CONF_LINK_ENERGY_PANEL, True))
+                if in_force is not None:  # the ranges of the version in force are the starting point
+                    self._data.update(_in_force_data(in_force))
+                self._new_from = new_from
+                self._in_force_note = new_from.isoformat() if new_from is not None else since
+                if new_from is not None and self._scheduled_version(new_from.isoformat(), dt_util.now()) is not None:
+                    return await self.async_step_existing()
                 return await self.async_step_tiers()
         self._data = {**entry.data, **entry.options}
         schema = vol.Schema(
@@ -305,6 +420,7 @@ class TieredTariffOptionsFlow(config_entries.OptionsFlowWithReload, TariffFlowBa
                 ),
                 vol.Optional(CONF_NAME): selector.TextSelector(),
                 vol.Optional(CONF_LINK_ENERGY_PANEL): selector.BooleanSelector(),
+                vol.Optional(CONF_VERSION_FROM): selector.DateSelector(),
             }
         )
         return self._show_form(
@@ -316,11 +432,27 @@ class TieredTariffOptionsFlow(config_entries.OptionsFlowWithReload, TariffFlowBa
                 CONF_LINK_ENERGY_PANEL: self._data.get(CONF_LINK_ENERGY_PANEL, True),
             },
             errors=errors,
+            description_placeholders={"version_since": since},
         )
 
     async def async_step_finish(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        """Store the meter identity in the entry data and the rest in the options."""
+        """Store the meter identity in the entry data and the tariff versions in the options."""
         entry = self.config_entry
+        now = dt_util.now()
+        engine = self._engine()
+        in_force = engine.version_at(now) if engine is not None else None
+        target = self._new_from if self._new_from is not None else (in_force.start if in_force is not None else None)
+        schedule = [version.as_dict() for version in engine.versions] if engine is not None else []
+        schedule = [item for item in schedule if (item.get(VERSION_FROM) or "") != ("" if target is None else target.isoformat())]
+        schedule.append(_version_dict(target, self._data[CONF_TIERS], self._data.get(CONF_ZONES) or []))
+        try:
+            versions = validate_schedule(schedule)
+            after = TariffEngine(versions, self._data.get(CONF_USAGE_SCOPE) or USAGE_SCOPE_TOTAL, self._data.get(CONF_PERIOD_START_DAY, 1))
+        except (TierError, ZoneError) as exc:
+            return self.async_abort(reason=str(exc))
+        # The keys of the versions before 1.1.0 are kept in step with the version in force
+        self._data.update(_in_force_data(after.version_at(now)))
+        self._data[CONF_SCHEDULE] = [version.as_dict() for version in versions]
         self.hass.config_entries.async_update_entry(
             entry,
             title=self._data[CONF_NAME],

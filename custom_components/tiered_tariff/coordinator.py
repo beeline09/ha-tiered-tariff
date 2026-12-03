@@ -63,8 +63,9 @@ class TieredTariffCoordinator:
                 entry.title,
                 exc,
             )
-            self.engine = TariffEngine.from_settings({"tiers": [{"limit": None, "price": 0.0}]})
+            self.engine = TariffEngine.from_settings({"schedule": [{"from": None, "tiers": [{"limit": None, "price": 0.0}]}]})
         self.state = TariffState()
+        self.engine.switch(self.state, self.engine.version_at(dt_util.now()))
         self.source_entity_id: str | None = None
         self.source_available = False
         self.energy_unit = str(self.settings.get(CONF_ENERGY_UNIT) or DEFAULT_ENERGY_UNIT)
@@ -237,6 +238,7 @@ class TieredTariffCoordinator:
             self._pending.append((value, now))
             self._async_notify()
             return
+        self._follow_version(now)
         self.engine.apply_reading(self.state, value, now)
         self._async_notify()
 
@@ -251,10 +253,12 @@ class TieredTariffCoordinator:
             restored = self._restore_from_attributes(last_state)
         if not restored:
             await self._async_first_start(now)
+        # No reload here: the entities are being created right now (a reading that follows schedules it)
+        self.engine.switch(self.state, self.engine.version_at(now))
         while self._pending:
             value, when = self._pending.popleft()
             self.engine.apply_reading(self.state, value, when)
-        self._sync_pricing()
+        await self._async_sync_pricing()
         self._async_notify()
 
     def _restore_from_attributes(self, last_state: State) -> bool:
@@ -274,6 +278,14 @@ class TieredTariffCoordinator:
             zone_cost_attr = attributes.get("zone_cost") or {}
             base_usage = float(attributes.get("base_usage") or 0.0)
             priced_with = attributes.get("priced_with")
+            version_key = attributes.get("version_key")
+            version_start = attributes.get("version_start")
+            version_start = None if version_start is None else dt_util.parse_datetime(version_start)
+            since_usage = float(attributes.get("since_usage") or 0.0)
+            since_cost = float(attributes.get("since_cost") or 0.0)
+            since_base_usage = float(attributes.get("since_base_usage") or 0.0)
+            since_zone_usage_attr = attributes.get("since_zone_usage") or {}
+            since_zone_cost_attr = attributes.get("since_zone_cost") or {}
         except (KeyError, TypeError, ValueError):
             LOGGER.warning("Saved state of %s is unreadable, starting a new period state", self.entry.title)
             return False
@@ -290,6 +302,22 @@ class TieredTariffCoordinator:
             if isinstance(zone_cost_attr, dict)
             else []
         )
+        since_zone_usage = (
+            [float(since_zone_usage_attr.get(zone.name, 0.0)) for zone in zones]
+            if isinstance(since_zone_usage_attr, dict)
+            else []
+        )
+        since_zone_cost = (
+            [float(since_zone_cost_attr.get(zone.name, 0.0)) for zone in zones]
+            if isinstance(since_zone_cost_attr, dict)
+            else []
+        )
+        if version_key is None:
+            # Counted before 1.1.0: everything belongs to the version in force
+            version_key = self.engine.current.key
+            version_start = period_start
+            since_usage, since_cost, since_base_usage = usage, cost, base_usage
+            since_zone_usage, since_zone_cost = list(zone_usage), list(zone_cost)
         self.state = TariffState(
             period_start=period_start.astimezone(now.tzinfo),
             period_end=period_end.astimezone(now.tzinfo),
@@ -301,27 +329,73 @@ class TieredTariffCoordinator:
             last_reading=last_reading,
             last_reading_time=None if last_time is None else last_time.astimezone(now.tzinfo),
             priced_with=None if priced_with is None else str(priced_with),
+            version_key=None if version_key is None else str(version_key),
+            version_start=None if version_start is None else version_start.astimezone(now.tzinfo),
+            since_usage=since_usage,
+            since_cost=since_cost,
+            since_base_usage=since_base_usage,
+            since_zone_usage=since_zone_usage,
+            since_zone_cost=since_zone_cost,
         )
         self.engine._ensure_buckets(self.state)
         return True
 
-    def _sync_pricing(self) -> None:
-        """Price the usage counted in the period again when the prices were changed meanwhile.
+    async def _async_sync_pricing(self) -> None:
+        """Price the counted usage again when the prices changed since it was counted.
 
-        The options flow changes the prices by reloading the entry: the counted
-        usage is restored as it was, with the cost counted by the old prices.
+        The options flow changes the prices by reloading the entry: the counted usage
+        is restored as it was, with the cost counted by the old prices. Changed prices
+        of the version in force are followed by the usage counted since it came into
+        force. When another version is in force (it came into force while Home Assistant
+        was stopped, or it was entered after the fact), the usage since its start is
+        taken from the statistics of the meter and priced again.
         """
-        fingerprint = self.engine.fingerprint
-        if self.state.priced_with == fingerprint:
+        now = dt_util.now()
+        self.engine.switch(self.state, self.engine.version_at(now))
+        if self.state.priced_with == self.engine.fingerprint:
             return
         before = self.state.cost
-        self.engine.reprice(self.state)
+        if self.state.version_key == self.engine.current.key:
+            self.engine.reprice(self.state, now)
+        else:
+            usage_since = await self._async_usage_since_version(now)
+            self.engine.reprice_since(self.state, usage_since, now)
         LOGGER.info(
             "Prices of %s changed since the cost was counted: the usage of the current period is priced again (%.2f -> %.2f)",
             self.entry.title,
             before,
             self.state.cost,
         )
+
+    async def _async_usage_since_version(self, now: datetime) -> float | None:
+        """Return the consumption of the meter since the version in force came into force."""
+        moment = self.engine.start_moment(self.engine.current, now.tzinfo)
+        period_start = self.state.period_start
+        last_time = self.state.last_reading_time
+        if moment is None or self.source_entity_id is None or period_start is None or last_time is None:
+            return None
+        if moment <= period_start:
+            return self.state.usage  # in force since before this period: everything came after it
+        # Only what is counted already: the readings up to the last one applied
+        if last_time <= moment:
+            return 0.0  # nothing was counted since the version came into force
+        snapshot = await async_statistics_since(
+            self.hass, self.source_entity_id, dt_util.as_utc(moment), dt_util.as_utc(last_time)
+        )
+        if snapshot is None:
+            LOGGER.info(
+                "No statistics of %s since %s: the usage counted before the new prices keeps its cost",
+                self.source_entity_id,
+                moment.date().isoformat(),
+            )
+            return None
+        return usage_with_tail(snapshot, self.state.last_reading)
+
+    @callback
+    def _follow_version(self, now: datetime) -> None:
+        """Switch to the tariff version that came into force; the entities follow when the zones change."""
+        if self.engine.switch(self.state, self.engine.version_at(now)):
+            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
     async def _async_first_start(self, now: datetime) -> None:
         """Start without a saved state: take the initial usage from the entry or statistics."""
@@ -401,6 +475,10 @@ class TieredTariffCoordinator:
         change = next_zone_change(self.engine.zones, now)
         if change is not None:
             candidates.append(change)
+        upcoming = self.engine.next_version(now)
+        if upcoming is not None:
+            moment = self.engine.start_moment(upcoming, now.tzinfo)
+            candidates.append(moment)
         moments = [moment for moment in candidates if moment is not None]
         return min(moments) if moments else None
 
@@ -417,13 +495,15 @@ class TieredTariffCoordinator:
 
     @callback
     def _async_boundary_reached(self, now: datetime) -> None:
-        """A period or zone boundary passed: refresh the shown values."""
+        """A period, zone or version boundary passed: refresh the shown values."""
         self._unsub_schedule = None
+        self._follow_version(now)
         self._async_notify()
 
     @callback
     def _async_tick(self, now: datetime) -> None:
         """Periodic refresh (forecasts change with time)."""
+        self._follow_version(now)
         self._async_notify()
 
     @callback
@@ -455,8 +535,12 @@ class TieredTariffCoordinator:
             "source_available": self.source_available,
             "energy_unit": self.energy_unit,
             "engine": {
+                "version_from": None
+                if self.engine.current.start is None
+                else self.engine.current.start.isoformat(),
                 "tiers": [{"limit": tier.limit, "price": tier.price} for tier in self.engine.tiers],
                 "zones": [zone.as_dict() for zone in self.engine.zones],
+                "schedule": [version.as_dict() for version in self.engine.versions],
                 "usage_scope": self.engine.usage_scope,
                 "period_start_day": self.engine.start_day,
             },
@@ -472,5 +556,12 @@ class TieredTariffCoordinator:
                 "last_reading_time": None
                 if state.last_reading_time is None
                 else state.last_reading_time.isoformat(),
+                "priced_with": state.priced_with,
+                "version_key": state.version_key,
+                "version_start": None
+                if state.version_start is None
+                else state.version_start.isoformat(),
+                "since_usage": state.since_usage,
+                "since_cost": state.since_cost,
             },
         }

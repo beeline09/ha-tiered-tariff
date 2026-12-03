@@ -5,7 +5,7 @@
 Price any energy meter by **volume ranges** (progressive or tiered tariffs), by **time zones** (day and night, peak hours, weekdays and weekends), or by both — and feed the current price to the Energy dashboard, so the cost shown there becomes exact.
 
 - Integration domain: `tiered_tariff`, listed as "Tiered tariff".
-- Home Assistant 2026.11 and newer (tested on 2026.11.3). Configured in the UI only; there is nothing to add to `configuration.yaml`.
+- Home Assistant 2026.11 and newer (tested on 2026.11.3 and 2026.12.0). Configured in the UI only; there is nothing to add to `configuration.yaml`.
 
 <p align="center"><img src="brand/icon.png" width="128" alt="Tiered tariff"></p>
 
@@ -17,6 +17,7 @@ Price any energy meter by **volume ranges** (progressive or tiered tariffs), by 
 4. The integration creates sensors for the consumption and cost of the period, the current and average price, and forecasts for the end of the period.
 5. The current price is selected as the price of the meter in the Energy dashboard, so the dashboard prices every portion of energy by ranges and zones instead of one fixed price.
 6. The state survives a Home Assistant restart. On first start the consumption since the beginning of the period is taken from the statistics of the meter (and can be corrected in the form).
+7. New prices can be given a date: consumption before that day keeps the old prices, from midnight on the new version of the tariff applies.
 
 ## Installation
 
@@ -42,6 +43,16 @@ A progressive tariff "up to 1100 kWh — 8.31; up to 1700 — 11.7; above — 17
 
 The settings of a tariff are changed through **Configure** on the integration page. When the integration is removed, it releases the price in the Energy dashboard.
 
+## New prices from a date
+
+Operators change tariffs on a specific day, so **Configure** has the field **"New prices from"**:
+
+- leave it empty to change the prices in force; the consumption counted since they came into force is priced again with the new ones;
+- with a date, the ranges and zones of the next steps become a new version of the tariff. It comes into force at midnight of that day: consumption before it keeps the old prices, from then on the new ones apply. The date may lie in the future — the price in the Energy dashboard then changes by itself at midnight. The consumption counted since the start of the month is not reset;
+- a date in the past works as well: when the tariff really changed earlier but was entered into Home Assistant later, the consumption since that day is taken from the statistics of the meter and priced again.
+
+The date must not be earlier than the day the prices in force came into force. To correct the version in force itself, enter its own date; a version that has not come into force yet can have its prices changed or be removed — enter its date again. The "Current price" sensor has the attributes `tariff_from` (the day the prices apply from) and `next_tariff_from` (the day the next version comes into force).
+
 ## Sensors
 
 | Sensor | Meaning |
@@ -61,7 +72,7 @@ Service `tiered_tariff.set_period_usage` sets the consumption since the start of
 
 ## How it is calculated
 
-- Every meter reading adds a portion of energy. A portion is split by time between the readings when the zone changes in between. A portion that crosses a volume boundary is split between the ranges exactly.
+- Every meter reading adds a portion of energy. A portion is split by time between the readings when the zone or the version of the tariff changes in between. A portion that crosses a volume boundary is split between the ranges exactly.
 - When a reading goes down (the meter was replaced or wrapped), the new value counts as the consumption since the reset.
 - When Home Assistant was not running at a period boundary, the energy of the pause is split between the periods in proportion to time.
 - Volume ranges are counted either over the whole meter (one counter decides the range for all zones) or separately in every zone — chosen in the form.
@@ -78,9 +89,9 @@ The calculation core (`calculator.py`, `engine.py`) does not depend on Home Assi
 
     python3 -B -m unittest discover -s tests
 
-The end-to-end test drives the real config flow, sensors, service and Energy dashboard on a throwaway Home Assistant instance in a container. The meters there are `input_number` helpers whose readings the test sets itself, so nothing has to be waited for. Files: `tests/e2e/e2e.py` (the test, two phases), `tests/e2e/run_e2e.sh`, `tests/e2e/configuration.yaml` (configuration of the test instance).
+The end-to-end test drives the real config flow, sensors, service and Energy dashboard on a throwaway Home Assistant instance in a container. The meters there are `input_number` helpers whose readings the test sets itself, so nothing has to be waited for. Files: `tests/e2e/e2e.py` (the test, two phases), `tests/e2e/run_e2e.sh`, `tests/e2e/configuration.yaml` (configuration of the test instance). It passes on Home Assistant 2026.12.0 and 2026.11.3 — 71 checks, tariff versions with dates included.
 
-On the Home Assistant host (the test lives in `/tmp` on tmpfs and does not touch the production instance):
+In Docker — on the Home Assistant host (the test lives in `/tmp` on tmpfs and does not touch the production instance) or on any other machine:
 
 ```sh
 mkdir -p /tmp/ha-test/config

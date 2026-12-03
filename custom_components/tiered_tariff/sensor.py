@@ -168,16 +168,27 @@ class PeriodEnergySensor(RestoreEntity, TieredTariffSensor):
         # Everything needed to continue exactly where we stopped
         state = self.coordinator.state
         zones = self.coordinator.engine.zones
+
+        def by_name(values: list[float]) -> dict[str, float]:
+            return {zone.name: values[i] if i < len(values) else 0.0 for i, zone in enumerate(zones)}
+
         return {
             "period_start": _iso(state.period_start),
             "period_end": _iso(state.period_end),
             "cost": state.cost,
-            "zone_usage": {zone.name: state.zone_usage[i] if i < len(state.zone_usage) else 0.0 for i, zone in enumerate(zones)},
-            "zone_cost": {zone.name: state.zone_cost[i] if i < len(state.zone_cost) else 0.0 for i, zone in enumerate(zones)},
+            "zone_usage": by_name(state.zone_usage),
+            "zone_cost": by_name(state.zone_cost),
             "base_usage": state.base_usage,
             "last_reading": state.last_reading,
             "last_reading_time": _iso(state.last_reading_time),
             "priced_with": state.priced_with,
+            "version_key": state.version_key,
+            "version_start": _iso(state.version_start),
+            "since_usage": state.since_usage,
+            "since_cost": state.since_cost,
+            "since_base_usage": state.since_base_usage,
+            "since_zone_usage": by_name(state.since_zone_usage),
+            "since_zone_cost": by_name(state.since_zone_cost),
             "source_entity_id": self.coordinator.source_entity_id,
             "source_available": self.coordinator.source_available,
         }
@@ -252,6 +263,7 @@ class RateSensor(TieredTariffSensor):
         _price, tier_number, zone_index = engine.price_at(state, now)
         tier = engine.tiers[tier_number - 1]
         zones = engine.zones
+        upcoming = engine.next_version(now)
         return {
             "tier": tier_number,
             "tier_count": engine.tier_count,
@@ -259,6 +271,8 @@ class RateSensor(TieredTariffSensor):
             "remaining_in_tier": engine.remaining_in_tier(state, now),
             "zone": None if zone_index is None else zones[zone_index].name,
             "next_zone_change": _iso(next_zone_change(zones, now)),
+            "tariff_from": None if engine.current.start is None else engine.current.start.isoformat(),
+            "next_tariff_from": None if upcoming is None else upcoming.start.isoformat(),  # type: ignore[union-attr]
             "usage": round(state.usage, 6),
             "usage_scope": engine.usage_scope,
             "tiers": [{"limit": t.limit, "price": t.price} for t in engine.tiers],

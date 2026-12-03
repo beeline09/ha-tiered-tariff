@@ -18,6 +18,9 @@ CONF_USAGE_SCOPE = "usage_scope"
 CONF_INITIAL_USAGE = "initial_usage"
 CONF_LINK_ENERGY_PANEL = "link_energy_panel"
 CONF_ENERGY_GRID_SOURCES = "energy_grid_sources"
+CONF_SCHEDULE = "schedule"  # tariff versions: the ranges and zones with the day they came into force
+CONF_VERSION_FROM = "new_from"  # options flow: the day the new prices come into force (empty = the version in force)
+VERSION_FROM = "from"  # the day of a version inside the schedule (None for the first one)
 
 # Tier fields
 TIER_LIMIT = "limit"
