@@ -95,9 +95,8 @@ class TieredTariffSensor(SensorEntity):
         )
         source = coordinator.source_device_entry()
         if source is not None and source.identifiers:
-            # Show the tariff under the meter's device in the UI
-            parent_domain = next(iter(source.identifiers))[0]
-            device_info["via_device"] = (parent_domain, source.id)
+            # Show the tariff under the meter's device in the UI (via_device takes one of its identifiers)
+            device_info["via_device"] = next(iter(source.identifiers))
         return device_info
 
     @property

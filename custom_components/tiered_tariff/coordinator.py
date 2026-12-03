@@ -199,9 +199,9 @@ class TieredTariffCoordinator:
         old_id = data.get("old_entity_id") if "entity_id" in changes else None
         if old_id and (old_id == self.source_entity_id or old_id == stored):
             # Home Assistant keeps the old id of a renamed meter in the Energy dashboard
-            from .energy import async_rename_energy_source  # noqa: PLC0415 - avoids a circular import
+            from .energy import async_rename_energy_entity  # noqa: PLC0415 - avoids a circular import
 
-            self.hass.async_create_task(async_rename_energy_source(self.hass, old_id, data["entity_id"]))
+            self.hass.async_create_task(async_rename_energy_entity(self.hass, old_id, data["entity_id"]))
         self._async_subscribe_source()
         self._async_notify()
 

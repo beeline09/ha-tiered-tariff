@@ -8,18 +8,19 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .config_flow import TieredTariffConfigFlow  # noqa: F401 - registers the config flow
 from .const import CONF_LINK_ENERGY_PANEL, DOMAIN, ENTITY_RATE, LOGGER
 from .coordinator import TieredTariffCoordinator
-from .energy import async_link_energy_panel, async_unlink_energy_panel
+from .energy import async_link_energy_panel, async_rename_energy_entity, async_unlink_energy_panel
 from .forms import number
 
 PLATFORMS = [Platform.SENSOR]
 SERVICE_SET_PERIOD_USAGE = "set_period_usage"
+DATA_ENERGY_RENAME_FOLLOW = f"{DOMAIN}_energy_rename_follow"
 
 # Tariffs come from config entries only: the key in configuration.yaml takes no options
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -32,7 +33,34 @@ def _as_list(value: Any) -> list:
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Register the services; the tariffs themselves come from config entries."""
     _async_setup_services(hass)
+    _async_setup_energy_rename_follow(hass)
     return True
+
+
+def _async_setup_energy_rename_follow(hass: HomeAssistant) -> None:
+    """Keep the Energy dashboard in step when Home Assistant renames one of our sensors.
+
+    Home Assistant renames entity ids on its own when a device changes its area, and it
+    does not update the price sensor of a dashboard source then.
+    """
+    if hass.data.get(DATA_ENERGY_RENAME_FOLLOW):
+        return
+
+    @callback
+    def _async_registry_updated(event: Event) -> None:
+        data = event.data
+        changes = data.get("changes") or {}
+        old_entity_id = data.get("old_entity_id")
+        if data["action"] != "update" or old_entity_id is None or "entity_id" not in changes:
+            return
+        registry_entry = er.async_get(hass).async_get(data["entity_id"])
+        if registry_entry is None or registry_entry.platform != DOMAIN:
+            return
+        hass.async_create_task(async_rename_energy_entity(hass, old_entity_id, data["entity_id"]))
+
+    hass.data[DATA_ENERGY_RENAME_FOLLOW] = hass.bus.async_listen(
+        er.EVENT_ENTITY_REGISTRY_UPDATED, _async_registry_updated
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

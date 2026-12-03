@@ -264,6 +264,19 @@ async def phase1():
         check(src["entity_energy_price"] == ents["rate"] and src["number_energy_price"] is None,
               "energy panel uses the rate sensor as price")
 
+        # --- Home Assistant renames our price sensor itself (a device moved to an area gets a prefix)
+        print("== rename of the price sensor", flush=True)
+        old_rate = ents["rate"]
+        ents["rate"] = "sensor.area_price_of_the_tariff"
+        await api.call(type="config/entity_registry/update", entity_id=old_rate, new_entity_id=ents["rate"])
+
+        async def price_follows():
+            prefs = await api.energy()
+            return {s.get("entity_energy_price") for s in prefs["energy_sources"]} == {ents["rate"]}
+
+        await api.wait_until(price_follows, timeout=20, label="energy panel price follows the rename")
+        check(True, "energy panel follows the renamed price sensor")
+
         async def usage_is(target):
             value = await api.value(ents["period_energy"])
             return abs((value or 0) - target) < 1e-6

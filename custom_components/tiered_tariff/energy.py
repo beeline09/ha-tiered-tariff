@@ -81,10 +81,25 @@ async def async_link_energy_panel(
     return targets
 
 
-async def async_rename_energy_source(
+#: Keys of an Energy dashboard source that name an entity
+ENERGY_SOURCE_ENTITY_KEYS = (
+    "stat_energy_from",
+    "stat_energy_to",
+    "stat_cost",
+    "stat_compensation",
+    "entity_energy_price",
+    "entity_energy_price_export",
+)
+
+
+async def async_rename_energy_entity(
     hass: HomeAssistant, old_entity_id: str, new_entity_id: str
 ) -> bool:
-    """Point the Energy dashboard to the new id of a renamed meter; tells whether it changed."""
+    """Point the Energy dashboard to the new id of a renamed entity; tells whether it changed.
+
+    Home Assistant renames entity ids itself when a device changes its area, and it
+    does not update the dashboard for a meter or a price sensor, so we do it.
+    """
     try:
         from homeassistant.components.energy.data import async_get_manager
 
@@ -94,15 +109,12 @@ async def async_rename_energy_source(
         LOGGER.debug("Energy dashboard is not available: %s", exc)
         return False
     sources = prefs.get("energy_sources") or []
-    if not any(
-        source.get("stat_energy_from") == old_entity_id or source.get("stat_energy_to") == old_entity_id
-        for source in sources
-    ):
+    if not any(source.get(key) == old_entity_id for source in sources for key in ENERGY_SOURCE_ENTITY_KEYS):
         return False
     updated = []
     for source in sources:
         copy = dict(source)
-        for key in ("stat_energy_from", "stat_energy_to"):
+        for key in ENERGY_SOURCE_ENTITY_KEYS:
             if copy.get(key) == old_entity_id:
                 copy[key] = new_entity_id
         updated.append(copy)
