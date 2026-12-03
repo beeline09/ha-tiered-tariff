@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import dataclasses
 from datetime import datetime
 import logging
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -47,6 +49,13 @@ def _iso(moment: datetime | None) -> str | None:
     return None if moment is None else moment.isoformat()
 
 
+def _device_info_fields() -> set[str]:
+    """Return the field names of DeviceInfo (a dataclass since Home Assistant 2026.12)."""
+    if dataclasses.is_dataclass(dr.DeviceInfo):
+        return {field.name for field in dataclasses.fields(dr.DeviceInfo)}
+    return set(getattr(dr.DeviceInfo, "__annotations__", {}))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -87,17 +96,22 @@ class TieredTariffSensor(SensorEntity):
 
     @staticmethod
     def _device_info(coordinator: TieredTariffCoordinator) -> dr.DeviceInfo:
-        device_info = dr.DeviceInfo(
+        link: dict[str, Any] = {}
+        source = coordinator.source_device_entry()
+        if source is not None and "via_device_id" in _device_info_fields():
+            # Show the tariff under the meter's device: since Home Assistant 2026.12 the device is
+            # passed by its registry id (ESPHome devices have no identifiers, only a MAC connection)
+            link["via_device_id"] = source.id
+        elif source is not None and source.identifiers:
+            # Older versions: via_device takes one of the meter device's identifiers
+            link["via_device"] = next(iter(source.identifiers))
+        return dr.DeviceInfo(
             identifiers={(DOMAIN, coordinator.entry.entry_id)},
             name=coordinator.entry.title,
             manufacturer="Tiered tariff",
             model="Tiered tariff",
+            **link,
         )
-        source = coordinator.source_device_entry()
-        if source is not None and source.identifiers:
-            # Show the tariff under the meter's device in the UI (via_device takes one of its identifiers)
-            device_info["via_device"] = next(iter(source.identifiers))
-        return device_info
 
     @property
     def available(self) -> bool:  # type: ignore[override]
@@ -163,6 +177,7 @@ class PeriodEnergySensor(RestoreEntity, TieredTariffSensor):
             "base_usage": state.base_usage,
             "last_reading": state.last_reading,
             "last_reading_time": _iso(state.last_reading_time),
+            "priced_with": state.priced_with,
             "source_entity_id": self.coordinator.source_entity_id,
             "source_available": self.coordinator.source_available,
         }

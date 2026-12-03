@@ -345,6 +345,47 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(state.zone_cost, [8.0])
         self.assertEqual(state.base_usage, 0.0)
 
+    def test_reprice_follows_new_prices_without_zones(self) -> None:
+        # The cost was counted with a typo in the price, the prices were corrected afterwards
+        old = self.engine(tiers=[{"limit": 1100, "price": 8.266}, {"limit": None, "price": 17.84}])
+        state = TariffState()
+        old.set_initial_usage(state, 1200.0, at("2026-12-03 21:00"))
+        self.assertAlmostEqual(state.cost, 1100 * 8.266 + 100 * 17.84)
+        new = self.engine()
+        self.assertNotEqual(state.priced_with, new.fingerprint)
+        new.reprice(state)
+        self.assertAlmostEqual(state.cost, tier_cost(1200.0, new.tiers))
+        self.assertEqual(state.priced_with, new.fingerprint)
+        new.reprice(state)  # repeated pricing changes nothing
+        self.assertAlmostEqual(state.cost, tier_cost(1200.0, new.tiers))
+
+    def test_reprice_with_separate_zone_counters_is_exact(self) -> None:
+        zones = [{"name": "night", "start": "23:00", "end": "07:00", "prices": [4]}]
+        old = self.engine(tiers=[{"limit": 10, "price": 5}, {"limit": None, "price": 8}], zones=zones, scope="zone")
+        state = TariffState()
+        old.apply_reading(state, 0.0, at("2026-12-03 06:00"))
+        old.apply_reading(state, 6.0, at("2026-12-03 08:00"))  # one hour of the night zone, one hour outside
+        self.assertEqual((state.zone_usage, state.base_usage), ([3.0], 3.0))
+        new = self.engine(tiers=[{"limit": 5, "price": 6}, {"limit": None, "price": 9}], zones=zones, scope="zone")
+        new.reprice(state)
+        self.assertAlmostEqual(state.cost, 3 * 6 + 3 * 4)
+        self.assertAlmostEqual(state.zone_cost[0], 12.0)
+
+    def test_reprice_with_one_counter_fills_the_ranges_by_shares(self) -> None:
+        zones = [{"name": "night", "start": "23:00", "end": "07:00", "prices": [4]}]
+        engine = self.engine(tiers=[{"limit": 10, "price": 5}, {"limit": None, "price": 8}], zones=zones, scope="total")
+        state = TariffState()
+        engine.apply_reading(state, 0.0, at("2026-12-03 06:00"))
+        engine.apply_reading(state, 20.0, at("2026-12-03 08:00"))  # half in the night zone, half outside
+        engine.reprice(state)
+        self.assertAlmostEqual(state.cost, 10 * (0.5 * 4 + 0.5 * 5) + 10 * (0.5 * 4 + 0.5 * 8))
+        self.assertAlmostEqual(sum(state.zone_cost), 10 * 0.5 * 4 + 10 * 0.5 * 4)
+        # Below the first range the order of consumption does not matter: the price is exact
+        small = TariffState()
+        engine.apply_reading(small, 0.0, at("2026-12-03 06:00"))
+        engine.apply_reading(small, 6.0, at("2026-12-03 08:00"))
+        self.assertAlmostEqual(small.cost, 3 * 4 + 3 * 5)
+
 
 if __name__ == "__main__":
     unittest.main()

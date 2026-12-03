@@ -254,6 +254,7 @@ class TieredTariffCoordinator:
         while self._pending:
             value, when = self._pending.popleft()
             self.engine.apply_reading(self.state, value, when)
+        self._sync_pricing()
         self._async_notify()
 
     def _restore_from_attributes(self, last_state: State) -> bool:
@@ -272,6 +273,7 @@ class TieredTariffCoordinator:
             zone_usage_attr = attributes.get("zone_usage") or {}
             zone_cost_attr = attributes.get("zone_cost") or {}
             base_usage = float(attributes.get("base_usage") or 0.0)
+            priced_with = attributes.get("priced_with")
         except (KeyError, TypeError, ValueError):
             LOGGER.warning("Saved state of %s is unreadable, starting a new period state", self.entry.title)
             return False
@@ -298,9 +300,28 @@ class TieredTariffCoordinator:
             base_usage=base_usage,
             last_reading=last_reading,
             last_reading_time=None if last_time is None else last_time.astimezone(now.tzinfo),
+            priced_with=None if priced_with is None else str(priced_with),
         )
         self.engine._ensure_buckets(self.state)
         return True
+
+    def _sync_pricing(self) -> None:
+        """Price the usage counted in the period again when the prices were changed meanwhile.
+
+        The options flow changes the prices by reloading the entry: the counted
+        usage is restored as it was, with the cost counted by the old prices.
+        """
+        fingerprint = self.engine.fingerprint
+        if self.state.priced_with == fingerprint:
+            return
+        before = self.state.cost
+        self.engine.reprice(self.state)
+        LOGGER.info(
+            "Prices of %s changed since the cost was counted: the usage of the current period is priced again (%.2f -> %.2f)",
+            self.entry.title,
+            before,
+            self.state.cost,
+        )
 
     async def _async_first_start(self, now: datetime) -> None:
         """Start without a saved state: take the initial usage from the entry or statistics."""

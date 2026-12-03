@@ -35,9 +35,12 @@ from .const import (
     USAGE_SCOPE_TOTAL,
 )
 from .forms import (
+    not_a_number,
     number,
+    numeric_text,
     parse_tiers_form,
     parse_zones_form,
+    text_number,
     tiers_fields,
     tiers_suggested,
     zones_fields,
@@ -228,11 +231,15 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
 
     async def async_step_finish(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Start values: consumption since the period start and the Energy dashboard link."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            # An empty field means "take it from the statistics" (the coordinator does that)
-            self._data[CONF_INITIAL_USAGE] = number(user_input.get(CONF_INITIAL_USAGE))
-            self._data[CONF_LINK_ENERGY_PANEL] = bool(user_input.get(CONF_LINK_ENERGY_PANEL, True))
-            return self.async_create_entry(title=self._data[CONF_NAME], data=dict(self._data))
+            if not_a_number(user_input, [CONF_INITIAL_USAGE]):
+                errors["base"] = "not_a_number"
+            else:
+                # An empty field means "take it from the statistics" (the coordinator does that)
+                self._data[CONF_INITIAL_USAGE] = number(user_input.get(CONF_INITIAL_USAGE))
+                self._data[CONF_LINK_ENERGY_PANEL] = bool(user_input.get(CONF_LINK_ENERGY_PANEL, True))
+                return self.async_create_entry(title=self._data[CONF_NAME], data=dict(self._data))
 
         suggested_usage = 0.0
         entity_id = self._data[CONF_SOURCE_ENTITY]
@@ -245,11 +252,8 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
             LOGGER.debug("Initial usage of %s from statistics: %s", entity_id, suggested_usage)
         schema = vol.Schema(
             {
-                vol.Optional(CONF_INITIAL_USAGE): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, step=0.001, mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement=self._data.get(CONF_ENERGY_UNIT) or DEFAULT_ENERGY_UNIT,
-                    )
+                vol.Optional(CONF_INITIAL_USAGE): numeric_text(
+                    self._data.get(CONF_ENERGY_UNIT) or DEFAULT_ENERGY_UNIT
                 ),
                 vol.Optional(CONF_LINK_ENERGY_PANEL): selector.BooleanSelector(),
             }
@@ -257,7 +261,8 @@ class TieredTariffConfigFlow(config_entries.ConfigFlow, TariffFlowBase, domain=D
         return self._show_form(
             step_id="finish",
             data_schema=schema,
-            suggested_values={CONF_INITIAL_USAGE: suggested_usage, CONF_LINK_ENERGY_PANEL: True},
+            suggested_values={CONF_INITIAL_USAGE: text_number(suggested_usage), CONF_LINK_ENERGY_PANEL: True},
+            errors=errors,
         )
 
     @staticmethod

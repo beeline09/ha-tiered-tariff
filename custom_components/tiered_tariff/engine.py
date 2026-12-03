@@ -16,11 +16,17 @@ Model
 
 The cost is accumulated reading by reading: every portion of energy is priced
 with the price of the zone and the volume range valid at that moment.
+
+When the ranges or the zones are changed, the usage counted in the current
+period is priced again with the new prices (``reprice``): the cost of a period
+always follows the settings of that period.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+import json
 import math
 from typing import Any
 
@@ -116,6 +122,21 @@ class Zone:
         if (weekday - 1) % 7 in self.days:
             pieces.append((0, self.end))
         return pieces
+
+
+def pricing_fingerprint(tiers: list[Tier], zones: list[Zone], usage_scope: str) -> str:
+    """Return a key of the prices in force: it changes when anything that changes a price changes."""
+    return json.dumps(
+        {
+            "tiers": [[tier.limit, tier.price] for tier in tiers],
+            "zones": [
+                [zone.start, zone.end, sorted(zone.days), list(zone.prices)] for zone in zones
+            ],
+            "scope": usage_scope,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def validate_zones(raw: Any, tier_count: int) -> list[Zone]:
@@ -234,6 +255,7 @@ class TariffState:
     base_usage: float = 0.0  # usage outside all zones (only meaningful when zones exist)
     last_reading: float | None = None
     last_reading_time: datetime | None = None
+    priced_with: str | None = None  # key of the prices the cost was counted with (None = before 1.0.2)
 
 
 class TariffEngine:
@@ -417,6 +439,61 @@ class TariffEngine:
         state.base_usage = usage
         state.zone_usage = [0.0] * len(self.zones)
         state.zone_cost = [0.0] * len(self.zones)
+        state.priced_with = self.fingerprint
+
+    @property
+    def fingerprint(self) -> str:
+        """Return the key of the prices in force now."""
+        return pricing_fingerprint(self.tiers, self.zones, self.usage_scope)
+
+    def reprice(self, state: TariffState) -> None:
+        """Price the usage accumulated in the current period again with the prices in force now.
+
+        The cost is counted reading by reading with the prices of that moment, so
+        the cost counted before a change of the ranges or the zones still follows
+        the old prices. The moments of consumption are not stored: the usage
+        counted outside the zones and in every zone is spread over the volume
+        ranges in proportion to its share. That is exact without zones and with a
+        separate counter for every zone, and an approximation with one counter.
+        """
+        self._ensure_buckets(state)
+        total = state.usage
+        parts: list[tuple[float, int | None]] = [(total, None)]
+        if self.zones:
+            counted = state.base_usage + sum(state.zone_usage)
+            if counted > 0 and abs(counted - total) > 1e-9:
+                scale = total / counted  # a zone was removed: its usage joins the rest
+                state.base_usage *= scale
+                state.zone_usage = [usage * scale for usage in state.zone_usage]
+            parts = [(state.base_usage, None)] + list(zip(state.zone_usage, range(len(self.zones))))
+        cost = 0.0
+        zone_cost = [0.0] * len(self.zones)
+
+        def add(part_cost: float, zone_index: int | None) -> None:
+            nonlocal cost
+            cost += part_cost
+            if zone_index is not None:
+                zone_cost[zone_index] += part_cost
+
+        if self.usage_scope == "zone" or len(parts) == 1:
+            for usage, zone_index in parts:
+                add(self.segment_cost(usage, 0.0, zone_index), zone_index)
+        elif total > 0:
+            # One counter for everything and the order of consumption is unknown:
+            # every range is filled by the shares of the parts
+            lower = 0.0
+            for number, tier in enumerate(self.tiers, start=1):
+                upper = math.inf if tier.limit is None else tier.limit
+                width = min(total, upper) - lower
+                if width > 0:
+                    for usage, zone_index in parts:
+                        add(width * usage / total * self.price_for(number, zone_index), zone_index)
+                lower = upper
+                if total <= upper:
+                    break
+        state.cost = cost
+        state.zone_cost = zone_cost
+        state.priced_with = self.fingerprint
 
     def forecast_usage(self, state: TariffState, now: datetime) -> float:
         """Return the usage expected by the end of the period at the current pace."""

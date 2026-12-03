@@ -22,6 +22,7 @@ CLIENT_ID = BASE + "/"
 USER, PASSWORD = "test", "TestPass12345"
 TOKEN_FILE = "/config/e2e_token.json"
 T1 = [(1100, 8.31), (1700, 11.7), (None, 17.84)]
+T2 = [(1100, 9.0), (1150, 11.7), (None, 17.84)]  # the ranges after the options flow
 
 
 def tier_cost(usage, tiers=T1):
@@ -203,6 +204,78 @@ async def wait_api(session, timeout=240):
     raise Fail("api did not come up")
 
 
+def form_fields(schema):
+    """Return (key, selector, field) of every field of a form schema.
+
+    Home Assistant 2026.12 sends a list of dicts {"name", "selector", "required", ...};
+    older versions send [key, selector] pairs.
+    """
+    for entry in schema:
+        if isinstance(entry, dict):
+            yield entry.get("name"), entry.get("selector") or {}, entry
+        else:
+            yield entry[0], entry[1], entry[1]
+
+
+def first_option(options):
+    """Return the first option of a menu or a select: a dict {value: label} or a list."""
+    first = next(iter(options))
+    return first["value"] if isinstance(first, dict) else first
+
+
+def form_input(schema, values):
+    """Input for a form of another integration: the given values, else the default / the first option / False / "".
+
+    Optional fields that are not in `values` are left out.
+    """
+    data = {}
+    for key, selector, field in form_fields(schema):
+        if key in values:
+            data[key] = values[key]
+        elif field.get("default") is not None:
+            data[key] = field["default"]
+        elif not field.get("required"):
+            continue
+        elif "boolean" in selector:
+            data[key] = False
+        elif "options" in selector.get("select", {}):
+            data[key] = first_option(selector["select"]["options"])
+        else:
+            data[key] = ""
+    return data
+
+
+async def walk(api, handler, values, choose=None):
+    """Go through a config flow of another integration, filling its forms from `values` by key.
+
+    ``choose`` is the option to take at a menu step (the first one by default).
+    """
+    path = "/api/config/config_entries/flow"
+    result = await api.rest("POST", path, json={"handler": handler})
+    flow_id = result["flow_id"]
+    api.pending.append(flow_id)
+    seen = [result.get("step_id") or result["type"]]
+    for _ in range(8):
+        if result["type"] == "menu":
+            user_input = {"next_step_id": choose or first_option(result["menu_options"])}
+        elif result["type"] == "form":
+            if result.get("errors"):
+                raise Fail(f"{handler}: form errors at {result.get('step_id')} after {seen}: {result['errors']}"
+                           f" | schema {json.dumps(result.get('data_schema'), default=str)[:1500]}")
+            schema = result.get("data_schema") or []
+            print(f"   {handler}: step {result.get('step_id')}, fields {[key for key, _, _ in form_fields(schema)]}", flush=True)
+            user_input = form_input(schema, values)
+        else:
+            if flow_id in api.pending:
+                api.pending.remove(flow_id)
+            if result["type"] == "abort":
+                raise Fail(f"{handler}: aborted after {seen}: {result.get('reason')}")
+            return result, seen
+        result = await api.rest("POST", f"{path}/{flow_id}", json=user_input)
+        seen.append(result.get("step_id") or result["type"])
+    raise Fail(f"{handler}: too many steps {seen}")
+
+
 async def phase1():
     async with aiohttp.ClientSession() as session:
         await wait_api(session)
@@ -226,20 +299,29 @@ async def phase1():
         try:
             await api.flow("flow", "tiered_tariff", [
                 {"source_entity_id": "sensor.test_meter", "name": "x"},
-                {"period_start_day": 1, "price_1": 1, "limit_1": 100, "price_2": 2, "limit_2": 50, "price_3": 3},
+                {"period_start_day": 1, "price_1": "1", "limit_1": "100", "price_2": "2", "limit_2": "50", "price_3": "3"},
             ])
             check(False, "limits must increase")
         except Fail as exc:
             check("limits_not_increasing" in str(exc), f"limits must increase (form error: {exc})")
         await api.drop_flows()
+        try:
+            await api.flow("flow", "tiered_tariff", [
+                {"source_entity_id": "sensor.test_meter", "name": "x"},
+                {"period_start_day": 1, "price_1": "abc", "limit_1": "1100"},
+            ])
+            check(False, "a price must be a number")
+        except Fail as exc:
+            check("not_a_number" in str(exc), f"a text field rejects a non-number (form error: {exc})")
+        await api.drop_flows()
 
-        # --- config flow A: progressive tariff, three ranges
+        # --- config flow A: progressive tariff, three ranges (the second price typed with a comma)
         print("== config flow: progressive tariff", flush=True)
         result, seen = await api.flow("flow", "tiered_tariff", [
             {"source_entity_id": "sensor.test_meter", "name": "Электроэнергия"},
-            {"period_start_day": 1, "price_1": 8.31, "limit_1": 1100, "price_2": 11.7, "limit_2": 1700, "price_3": 17.84},
+            {"period_start_day": 1, "price_1": "8.31", "limit_1": "1100", "price_2": "11,7", "limit_2": "1700", "price_3": "17.84"},
             {"use_zones": False},
-            {"initial_usage": 1098.0, "link_energy_panel": True},
+            {"initial_usage": "1098", "link_energy_panel": True},
         ])
         check(seen == ["user", "tiers", "zones", "finish", "create_entry"], f"steps {seen}")
         entry_a = result["result"]["entry_id"]
@@ -307,10 +389,10 @@ async def phase1():
         hhmm = boundary.strftime("%H:%M") + ":00"
         result, seen = await api.flow("flow", "tiered_tariff", [
             {"source_entity_id": "sensor.test_meter_two", "name": "День-ночь"},
-            {"period_start_day": 1, "price_1": 5.0},
+            {"period_start_day": 1, "price_1": "5"},
             {"use_zones": True},
-            {"zone_1_name": "A", "zone_1_start": "00:00:00", "zone_1_end": hhmm, "zone_1_price_1": 3.0,
-             "zone_2_name": "B", "zone_2_start": hhmm, "zone_2_end": "00:00:00", "zone_2_price_1": 7.0,
+            {"zone_1_name": "A", "zone_1_start": "00:00:00", "zone_1_end": hhmm, "zone_1_price_1": "3",
+             "zone_2_name": "B", "zone_2_start": hhmm, "zone_2_end": "00:00:00", "zone_2_price_1": "7",
              "usage_scope": "total"},
             # no initial_usage: the field left empty means "take it from the statistics"
             {"link_energy_panel": False},
@@ -385,6 +467,32 @@ async def phase1():
         check(abs(cost - tier_cost(1200.0)) < 0.01, f"cost recalculated by the service ({cost:.2f})")
         check((await api.state(ents["rate"]))["state"] == "11.7", "rate back in range 2")
 
+        # --- a meter that belongs to a device: the tariff device is shown under it
+        print("== meter with a device", flush=True)
+        devices = (await api.call(type="config/device_registry/list"))["result"]
+        host = next(d for d in devices if ["tiered_tariff", entry_a] in d["identifiers"])  # any device serves as the host
+        template_result, _ = await walk(api, "template", {
+            "name": "Dev meter", "state": "{{ states('input_number.test_meter') | float(0) }}",
+            "unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing",
+            "device_id": host["id"],
+        }, choose="sensor")
+        entries = (await api.call(type="config/entity_registry/list"))["result"]
+        dev_meter = next(e["entity_id"] for e in entries
+                         if e["config_entry_id"] == template_result["result"]["entry_id"] and e["platform"] == "template")
+        result, _ = await api.flow("flow", "tiered_tariff", [
+            {"source_entity_id": dev_meter, "name": "Device tariff"},
+            {"period_start_day": 1, "price_1": "5"},
+            {"use_zones": False},
+            {"link_energy_panel": False},
+        ])
+        entry_dev = result["result"]["entry_id"]
+        ents_dev = await api.wait_registry(entry_dev)
+        check(set(ents_dev) == {"period_energy", "period_cost", "rate", "average_rate", "next_tier", "forecast_energy",
+                                "forecast_cost"}, f"tariff on a device meter creates 7 entities ({sorted(ents_dev)})")
+        devices = (await api.call(type="config/device_registry/list"))["result"]
+        tariff_device = next(d for d in devices if ["tiered_tariff", entry_dev] in d["identifiers"])
+        check(tariff_device.get("via_device_id") == host["id"], "tariff device is shown under the meter device")
+
         json.dump({"entry_a": entry_a, "entry_b": entry_b, "ents": ents, "ents_b": ents_b, "usage": 1200.0},
                   open("/config/e2e_state.json", "w"))
         print("PHASE1 PASSED", flush=True)
@@ -409,7 +517,7 @@ async def phase2():
         print("== options flow", flush=True)
         result, seen = await api.flow("options", entry_a, [
             {"source_entity_id": "sensor.test_meter_renamed", "name": "Электроэнергия 2", "link_energy_panel": True},
-            {"period_start_day": 1, "price_1": 9.0, "limit_1": 1100, "price_2": 11.7, "limit_2": 1150, "price_3": 17.84},
+            {"period_start_day": 1, "price_1": "9", "limit_1": "1100", "price_2": "11.7", "limit_2": "1150", "price_3": "17.84"},
             {"use_zones": False},
         ])
         check(seen == ["init", "tiers", "zones", "create_entry"], f"steps {seen}")
@@ -422,6 +530,18 @@ async def phase2():
 
         st = await api.wait_until(rate_is_17_84, timeout=60, label="rate after options")
         check(True, f"rate in range 3 after the new limit ({st['state']}, tiers {st['attributes']['tiers']})")
+
+        async def cost_repriced():
+            usage = await api.value(ents["period_energy"])
+            cost = await api.value(ents["period_cost"])
+            expected = tier_cost(usage, T2)
+            return cost if cost is not None and abs(cost - expected) < 0.01 else None
+
+        try:  # the cost counted with the old ranges is priced again with the new ones
+            await api.wait_until(cost_repriced, timeout=20, label="repriced cost")
+            check(True, f"cost of the period priced again with the new ranges ({await api.value(ents['period_cost']):.2f})")
+        except Fail:
+            check(False, f"cost of the period priced again with the new ranges (usage {await api.value(ents['period_energy'])}, cost {await api.value(ents['period_cost'])}, expected {tier_cost(await api.value(ents['period_energy']), T2)})")
         entries = (await api.call(type="config_entries/get"))["result"]
         entry = [e for e in entries if e["entry_id"] == entry_a][0]
         check(entry.get("title") == "Электроэнергия 2", f"title updated ({entry.get('title')})")
@@ -439,9 +559,43 @@ async def phase2():
         print("PHASE2 PASSED", flush=True)
 
 
+async def probe():
+    """Dump the raw steps of the flows of other integrations (to write checks against them)."""
+    async with aiohttp.ClientSession() as session:
+        await wait_api(session)
+        api = Api(session)
+        await api.connect()
+        await api.set_meter("test_meter", 1000.0)  # the first reading is the base line
+        await api.wait_value("sensor.test_meter")
+        result, _ = await api.flow("flow", "tiered_tariff", [
+            {"source_entity_id": "sensor.test_meter", "name": "Probe tariff"},
+            {"period_start_day": 1, "price_1": "5"},
+            {"use_zones": False},
+            {"link_energy_panel": False},
+        ])
+        entry = result["result"]["entry_id"]
+        devices = (await api.call(type="config/device_registry/list"))["result"]
+        device = next(d for d in devices if ["tiered_tariff", entry] in d["identifiers"])
+        print("tariff device:", device["id"], device["identifiers"], flush=True)
+        try:
+            result, seen = await walk(api, "template", {
+                "name": "Dev meter", "state": "{{ states('input_number.test_meter') | float(0) }}",
+                "unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing",
+                "device_id": device["id"],
+            }, choose="sensor")
+            print("template flow done:", seen, json.dumps(result, ensure_ascii=False, default=str)[:1500], flush=True)
+            entries = (await api.call(type="config/entity_registry/list"))["result"]
+            print("template entities:", [(e["entity_id"], e.get("device_id")) for e in entries if e["config_entry_id"] == result["result"]["entry_id"]], flush=True)
+        except Fail as exc:
+            print("TEMPLATE FLOW FAILED:", str(exc)[:3000], flush=True)
+
+
 try:
     phase = sys.argv[1] if len(sys.argv) > 1 else "phase1"
-    asyncio.run(phase1() if phase == "phase1" else phase2())
+    if phase == "probe":
+        asyncio.run(probe())
+    else:
+        asyncio.run(phase1() if phase == "phase1" else phase2())
 except Fail as exc:
     print("E2E FAILED:", exc)
     sys.exit(1)
